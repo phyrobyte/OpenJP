@@ -96,6 +96,17 @@ class SubtitleAlignmentTests(unittest.TestCase):
         self.assertTrue(transform.auto_apply)
         self.assertLess(transform.median_residual_ms, 10)
 
+    def test_piecewise_fit_reduces_proven_non_linear_residuals(self):
+        anchors = []
+        for index in range(36):
+            subtitle_ms = index * 30_000
+            local = 500 if 8 <= index < 18 else -450 if 24 <= index < 34 else 0
+            anchors.append(Anchor(subtitle_ms, subtitle_ms + 900 + local, 1.0))
+        transform = fit_transform(anchors, 36 * 30_000)
+        self.assertTrue(transform.segments)
+        self.assertLess(transform.median_residual_ms, 150)
+        self.assertAlmostEqual(transform.apply(300_000), 301_400, delta=180)
+
 
 class AnkiContractTests(unittest.TestCase):
     def test_capability_contract_accepts_managed_schema_and_existing_mapping(self):

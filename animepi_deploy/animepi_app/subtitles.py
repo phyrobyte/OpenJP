@@ -59,7 +59,14 @@ class SyncTransform:
         value = float(subtitle_ms) * (1.0 + self.drift_ppm / 1_000_000.0) + self.offset_ms
         for segment in self.segments:
             if segment["start_ms"] <= subtitle_ms <= segment["end_ms"]:
-                value += segment["delta_ms"]
+                if "delta_start_ms" in segment:
+                    width = max(1.0, segment["end_ms"] - segment["start_ms"])
+                    ratio = max(0.0, min(1.0, (subtitle_ms - segment["start_ms"]) / width))
+                    value += segment["delta_start_ms"] + ratio * (
+                        segment["delta_end_ms"] - segment["delta_start_ms"]
+                    )
+                else:
+                    value += segment.get("delta_ms", 0)
                 break
         return max(0.0, value)
 
@@ -201,6 +208,45 @@ def fit_transform(anchors, subtitle_duration_ms, cue_count=0):
         slope, offset = _linear_fit(inliers)
         residuals = [abs(a.video_ms - (slope * a.subtitle_ms + offset)) for a in inliers]
         median = statistics.median(residuals)
+    segments = ()
+    if len(inliers) >= 24 and median >= 80:
+        ordered = sorted(inliers, key=lambda anchor: anchor.subtitle_ms)
+        bucket_size = max(6, len(ordered) // 4)
+        buckets = [ordered[index:index + bucket_size] for index in range(0, len(ordered), bucket_size)]
+        if len(buckets) > 4:
+            buckets[-2].extend(buckets[-1])
+            buckets.pop()
+        if len(buckets) >= 3 and all(len(bucket) >= 6 for bucket in buckets):
+            knots = []
+            for bucket in buckets:
+                knot_x = statistics.median(anchor.subtitle_ms for anchor in bucket)
+                knot_delta = statistics.median(
+                    anchor.video_ms - (slope * anchor.subtitle_ms + offset) for anchor in bucket
+                )
+                knots.append((knot_x, max(-2000.0, min(2000.0, knot_delta))))
+            candidate = [{
+                "start_ms": 0.0,
+                "end_ms": knots[0][0],
+                "delta_start_ms": knots[0][1],
+                "delta_end_ms": knots[0][1],
+            }]
+            for left, right in zip(knots, knots[1:]):
+                candidate.append({
+                    "start_ms": left[0], "end_ms": right[0],
+                    "delta_start_ms": left[1], "delta_end_ms": right[1],
+                })
+            candidate.append({
+                "start_ms": knots[-1][0],
+                "end_ms": float(subtitle_duration_ms),
+                "delta_start_ms": knots[-1][1],
+                "delta_end_ms": knots[-1][1],
+            })
+            piecewise = SyncTransform(offset, (slope - 1.0) * 1_000_000, tuple(candidate), 0, 0, 0, 0, False)
+            corrected = [abs(anchor.video_ms - piecewise.apply(anchor.subtitle_ms)) for anchor in inliers]
+            corrected_median = statistics.median(corrected)
+            if median - corrected_median >= max(50.0, median * 0.20):
+                median = corrected_median
+                segments = tuple(candidate)
     coverage = 0.0
     if subtitle_duration_ms > 0 and inliers:
         coverage = min(1.0, (max(a.subtitle_ms for a in inliers) - min(a.subtitle_ms for a in inliers)) / subtitle_duration_ms)
@@ -209,7 +255,7 @@ def fit_transform(anchors, subtitle_duration_ms, cue_count=0):
     residual_score = max(0.0, 1.0 - median / 1000.0)
     confidence = round(0.30 * text_score + 0.25 * anchor_score + 0.25 * coverage + 0.20 * residual_score, 4)
     auto_apply = len(inliers) >= 12 and coverage >= 0.40 and confidence >= 0.80 and median <= 350
-    return SyncTransform(round(offset, 3), round((slope - 1.0) * 1_000_000, 3), (), confidence,
+    return SyncTransform(round(offset, 3), round((slope - 1.0) * 1_000_000, 3), segments, confidence,
                          len(inliers), round(coverage, 4), round(median, 3), auto_apply)
 
 

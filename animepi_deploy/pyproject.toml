@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "animepi"
-version = "0.2.0"
+version = "0.2.1"
 description = "Private Raspberry Pi anime library, playback, subtitle, and learning system"
 requires-python = ">=3.9"
 dependencies = [
   "requests>=2.32,<3",
   "pysubs2==1.8.0",
+  "jaconv==0.5.0",
+  "SudachiPy==0.6.11",
+  "SudachiDict-core==20260428",
 ]
 
 [project.optional-dependencies]
@@ -18,4 +21,3 @@ test = ["pytest>=8,<9"]
 
 [tool.setuptools.packages.find]
 include = ["animepi_app*"]
-

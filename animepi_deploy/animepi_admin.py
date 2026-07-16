@@ -69,8 +69,9 @@ def main():
         result = {"restored": str(db.restore(args.source)), "health": db.health()}
     elif args.command == "health":
         db, _documents = repositories(cfg)
+        from animepi_app import japanese
         result = {"database": str(database_path(cfg)), **db.health(), "ffmpeg": bool(shutil.which("ffmpeg")),
-                  "ffprobe": bool(shutil.which("ffprobe"))}
+                  "ffprobe": bool(shutil.which("ffprobe")), "japanese": japanese.health()}
     else:
         result = benchmark(cfg, args.source, max(10, min(300, args.seconds)))
     print(json.dumps(result, indent=2))

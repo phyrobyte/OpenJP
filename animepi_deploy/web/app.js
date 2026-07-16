@@ -67,6 +67,7 @@ const state = {
   watchNeedsGesture: false,
   sourceProgressTimer: null,
   hls: null,
+  jpLayerErrorShown: false,
 };
 
 const LIBRARY_SHELL_CACHE_KEY = 'animepi_library_shell_v1';
@@ -1213,8 +1214,15 @@ async function tokenizeCues(cues) {
   if (!cues.length) return [];
   try {
     const data = await post('/api/jp/tokenize', { texts: cues.map(c => c.text) });
+    state.jpLayerErrorShown = false;
     return data.results || [];
-  } catch { return []; }
+  } catch (error) {
+    if (!state.jpLayerErrorShown) {
+      state.jpLayerErrorShown = true;
+      showToast(`Popup dictionary unavailable: ${error.message}`);
+    }
+    return [];
+  }
 }
 
 function secondaryOffsetKey(video, track) {
@@ -1309,7 +1317,9 @@ async function openDict(word, sentence, evt, token = {}) {
   $('videoWrap').classList.add('dict-open');
   positionDict(pop, evt);
   try {
-    const activeSources = settings().dictionary_sources || ['local'];
+    const configuredSources = settings().dictionary_sources;
+    const activeSources = Array.isArray(configuredSources) && configuredSources.length
+      ? configuredSources : ['local'];
     const data = await api(`/api/jp/lookup?q=${encodeURIComponent(word)}&sources=${encodeURIComponent(activeSources.join(','))}`);
     renderDict(word, data.entries || []);
     positionDict(pop, evt);

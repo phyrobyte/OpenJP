@@ -21,11 +21,12 @@ AnimePi is a private Raspberry Pi anime library system with a local web player, 
 
 ```text
 animepi_deploy/
-  animepi_app/           # persistence, jobs, media, and subtitle domains
+  animepi_app/           # persistence, jobs, media, subtitles, and Japanese language domains
   animepi.py             # acquisition compatibility entrypoint
   animepi_web.py         # authenticated compatibility API and web entrypoint
   animepi_worker.py      # persistent command, rendition, and sync worker
   animepi_admin.py       # migration, backup, health, restore, and benchmarks
+  animepi_jp.py          # Japanese layer compatibility and setup command
   web/                   # native ES modules, CSS, and pinned hls.js
   tests/                 # unit and integration tests
 

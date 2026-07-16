@@ -2816,14 +2816,17 @@ class AnimePiHandler(BaseHTTPRequestHandler):
     def jp_tokenize(self):
         body = self.read_json_body()
         try:
-            import animepi_jp
+            from animepi_app import japanese
             if isinstance(body.get("texts"), list):
-                results = [animepi_jp.tokenize(t or "") for t in body["texts"]]
+                results = [japanese.tokenize(t or "") for t in body["texts"]]
                 self.send_json({"results": results})
             else:
-                self.send_json({"tokens": animepi_jp.tokenize(body.get("text", "") or "")})
+                self.send_json({"tokens": japanese.tokenize(body.get("text", "") or "")})
         except Exception as exc:
-            self.send_json({"error": f"JP layer unavailable: {exc}", "tokens": [], "results": []}, status=200)
+            self.send_json(
+                {"error": f"JP layer unavailable: {exc}", "tokens": [], "results": []},
+                status=503,
+            )
 
     def jp_lookup(self, query, sources=""):
         query = (query or "").strip()
@@ -2842,8 +2845,8 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         registry = {item.get("id"): item for item in app_state.get("settings", {}).get("dictionaries", [])}
         if "local" in enabled:
             try:
-                import animepi_jp
-                for entry in animepi_jp.lookup(query):
+                from animepi_app import japanese
+                for entry in japanese.lookup(query):
                     entry["source"] = "AnimePi JMdict"
                     entries.append(entry)
             except Exception as exc:

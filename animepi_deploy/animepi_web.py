@@ -772,7 +772,7 @@ def direct_stream_status(cfg, video_rel, source_status=None):
         return {"eligible": eligible, "ready": False, "state": "idle", **status}
     db, _documents = repositories(cfg)
     media = MediaRepository(db, cfg["library_dir"], cfg.get("media", {}).get("rendition_cache_dir"))
-    rendition = media.request(video_rel, allow_hevc=True)
+    rendition = media.status(video_rel, allow_hevc=True)
     status = status or rendition.get("playback", {})
     return {
         **rendition,

@@ -151,6 +151,24 @@ class MediaRepository:
             row = conn.execute("SELECT * FROM renditions WHERE id=?", (rendition_id,)).fetchone()
         return self.public_rendition(dict(row), source)
 
+    def status(self, relative_path, profile=None, allow_hevc=False):
+        source = self.register_source(relative_path)
+        mode = rendition_mode(source["probe"], allow_hevc=allow_hevc)
+        if mode == "direct":
+            return {"state": "ready", "ready": True, "mode": mode, "source_id": source["id"],
+                    "url": f"/media/{relative_path}", "playback": source["probe"],
+                    "timeline_origin_ms": source["timeline_origin_ms"]}
+        selected = "copy" if mode in ("remux", "hevc-remux") else (profile or PROFILES[0]["name"])
+        rendition_id = hashlib.sha256(f"{source['id']}\0{selected}\0{mode}".encode()).hexdigest()[:32]
+        existing = self.get(rendition_id)
+        if existing:
+            return existing
+        return {
+            "id": rendition_id, "source_id": source["id"], "profile": selected, "mode": mode,
+            "state": "idle", "ready": False, "progress": 0, "speed": 0, "error": None, "url": None,
+            "timeline_origin_ms": source["timeline_origin_ms"], "playback": source["probe"],
+        }
+
     def get(self, rendition_id):
         with self.database.connect() as conn:
             row = conn.execute("SELECT * FROM renditions WHERE id=?", (rendition_id,)).fetchone()

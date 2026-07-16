@@ -4,13 +4,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import animepi_learning as learning
 from animepi_app.jobs import JobRepository
-from animepi_app.media import PROFILES, direct_playable, rendition_mode, source_fingerprint
+from animepi_app.media import MediaRepository, PROFILES, direct_playable, rendition_mode, source_fingerprint
 from animepi_app.storage import Database, DocumentRepository
 from animepi_app.subtitles import Anchor, fit_transform, parse_subtitle, render_vtt
 
@@ -73,6 +74,22 @@ class MediaPolicyTests(unittest.TestCase):
             second = source_fingerprint(source)
             self.assertEqual(first, second)
             self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), before)
+
+    def test_status_does_not_create_a_rendition_job_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "episode.mkv"
+            source.write_bytes(b"media")
+            database = Database(Path(tmp) / "animepi.db")
+            repository = MediaRepository(database, tmp, Path(tmp) / "cache")
+            summary = {
+                "container": "mkv", "video_codec": "hevc", "pixel_format": "yuv420p10le",
+                "audio_codec": "aac", "audio_index": 1, "start_time": 0, "duration": 120,
+            }
+            with mock.patch("animepi_app.media.probe", return_value=summary):
+                status = repository.status("episode.mkv", allow_hevc=True)
+            self.assertEqual(status["state"], "idle")
+            with database.connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM renditions").fetchone()[0], 0)
 
 
 class SubtitleAlignmentTests(unittest.TestCase):

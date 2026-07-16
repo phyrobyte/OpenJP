@@ -149,6 +149,12 @@ def main():
             except Exception as exc:
                 if job["kind"] == "subtitle-sync":
                     SubtitleRepository(db).fail(job["payload"].get("sync_id"), exc)
+                elif job["kind"] == "media-rendition":
+                    with db.transaction(immediate=True) as conn:
+                        conn.execute(
+                            "UPDATE renditions SET status='failed',error=?,updated_at=? WHERE id=?",
+                            (str(exc)[:2000], int(time.time()), job["payload"].get("rendition_id")),
+                        )
                 jobs.fail(job["id"], exc, retry=job["attempts"] < 3)
             finally:
                 stopped.set()

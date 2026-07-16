@@ -14,6 +14,7 @@ BACKUP="$ROOT/backups/$STAMP"
 test -f "$RELEASE/animepi_web.py"
 mkdir -p "$ROOT/releases" "$ROOT/backups" /mnt/hdd/anime
 mkdir -p "$BACKUP"
+sudo install -d -o pi -g debian-transmission -m 2775 /mnt/hdd/.animepi_renditions
 
 if [ -e /mnt/hdd/anime/.animepi.db ]; then
   "$ROOT/venv/bin/python" "$RELEASE/animepi_admin.py" --config "$ROOT/animepi.config.json" backup "$BACKUP/animepi.db"
@@ -42,4 +43,3 @@ sudo systemctl start animepi-aci.timer
 
 "$ROOT/venv/bin/python" "$RELEASE/animepi_admin.py" --config "$ROOT/animepi.config.json" health
 echo "release=$RELEASE backup=$BACKUP"
-

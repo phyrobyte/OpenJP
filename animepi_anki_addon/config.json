@@ -1,0 +1,9 @@
+{
+  "base_url": "",
+  "token": "",
+  "device_id": "",
+  "telemetry_scope": "japanese",
+  "japanese_searches": ["deck:Japanese"],
+  "watermark": 0,
+  "enabled": true
+}

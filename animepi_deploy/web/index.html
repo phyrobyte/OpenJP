@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnimePi</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20260716-playback-sync-5">
+</head>
+<body class="auth-pending">
+  <div class="auth-gate" id="authGate" hidden>
+    <form class="auth-panel" id="authForm">
+      <div><div class="brand auth-brand"><span>anime</span><span class="brand-mark">pi</span></div><h1 id="authTitle">Sign in</h1><p id="authNote" class="fineprint">Your library activity and learning data stay separate.</p></div>
+      <label>Username<input id="authUsername" autocomplete="username" required minlength="3"></label>
+      <label id="authDisplayLabel" hidden>Display name<input id="authDisplayName" autocomplete="name"></label>
+      <label>Password<input id="authPassword" type="password" autocomplete="current-password" required minlength="8"></label>
+      <button class="text-btn primary" id="authSubmit" type="submit">Sign in</button>
+      <button class="text-btn" id="authModeBtn" type="button">Create an account</button>
+      <div class="form-error" id="authError"></div>
+    </form>
+  </div>
+  <div class="app">
+    <header class="topbar">
+      <button class="brand" id="homeBtn"><span>anime</span><span class="brand-mark">pi</span></button>
+      <div class="search"><input id="globalSearch" autocomplete="off" placeholder="Search anime..."><button id="searchBtn" title="Search">Search</button></div>
+      <nav class="nav">
+        <button class="nav-pill active" data-route="library">Library</button>
+        <button class="nav-pill" data-route="sources">Sources</button>
+        <button class="nav-pill" data-route="learning">Learning</button>
+        <button class="nav-pill" data-route="settings">Settings</button>
+      </nav>
+      <div class="actions">
+        <button class="account-button" id="accountBtn" title="Account"><span class="account-avatar"><img id="accountAvatar" alt="" hidden><span id="accountInitial">A</span></span><span id="accountName">Account</span></button>
+        <button class="text-btn" id="refreshBtn" title="Refresh">Refresh</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section id="libraryView" class="view active">
+        <div class="section">
+          <div class="section-head">
+            <div><h1 class="section-title">Continue Watching</h1><p class="section-note" id="continueNote">Your latest episodes</p></div>
+          </div>
+          <div id="continueShelf" class="shelf continue-shelf"></div>
+        </div>
+        <div class="section">
+          <div class="section-head">
+            <div><h2 class="section-title">Library</h2><p class="section-note" id="librarySummary"></p></div>
+            <div class="head-actions">
+              <select class="compact-select" id="librarySort" aria-label="Sort library"><option value="recent">Recently watched</option><option value="popular">Popularity</option><option value="episodes">Episode count</option><option value="title">Title</option></select>
+            </div>
+          </div>
+          <div id="seriesShelf" class="shelf"></div>
+        </div>
+      </section>
+
+      <section id="detailView" class="view">
+        <div id="hero" class="hero">
+          <div class="hero-copy">
+            <div class="chips" id="heroChips"></div>
+            <h1 id="heroTitle" class="hero-title"></h1>
+            <p id="heroDescription" class="hero-description"></p>
+            <div class="hero-actions">
+              <button class="big-btn" id="watchNowBtn">Watch Now</button>
+              <button class="big-btn secondary" id="backHomeBtn">Library</button>
+            </div>
+          </div>
+          <div class="hero-poster"><div class="poster"><div class="poster-title" id="heroPosterTitle"></div></div></div>
+        </div>
+        <div class="detail-grid">
+          <div class="panel">
+            <div class="tabs" role="tablist" aria-label="Series details">
+              <button class="tab active" data-detail-tab="overview" role="tab" aria-selected="true">Overview</button>
+              <button class="tab" data-detail-tab="episodes" role="tab" aria-selected="false">Episodes</button>
+              <button class="tab" data-detail-tab="study" role="tab" aria-selected="false">Study</button>
+            </div>
+            <div class="panel-body" id="overview"></div>
+          </div>
+          <div class="panel">
+            <div class="episode-tools">
+              <input class="filter" id="episodeFilter" placeholder="Filter episodes...">
+              <button class="text-btn" id="gridBtn" title="Cards" aria-pressed="false">Cards</button>
+              <button class="text-btn active" id="listBtn" title="List" aria-pressed="true">List</button>
+            </div>
+            <div id="episodeList" class="episode-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="playerView" class="view">
+        <div class="player-shell">
+          <div class="player-area">
+            <div class="player-head">
+              <button class="text-btn" id="backDetailBtn">Go Back</button>
+              <div class="player-head-actions"><span id="loadStatus"></span><button class="text-btn" id="watchTogetherBtn">Watch together</button></div>
+            </div>
+            <div class="video-wrap" id="videoWrap">
+              <video id="player" preload="metadata" playsinline></video>
+              <div class="media-notice" id="mediaNotice" hidden>
+                <strong>Browser copy is not ready</strong>
+                <span>This source needs a verified H.264/AAC conversion before it can play here.</span>
+                <button class="text-btn primary" id="convertEpisodeBtn" type="button">Prepare this episode</button>
+              </div>
+              <div id="captionOverlay" class="caption-overlay" hidden></div>
+              <button class="vp-bigplay" id="vpBigPlay" aria-label="Play"></button>
+              <div class="vp-controls" id="vpControls">
+                <div class="vp-seek" id="vpSeek">
+                  <div class="vp-buffered" id="vpBuffered"></div>
+                  <div class="vp-played" id="vpPlayed"></div>
+                  <div class="vp-scrub-time" id="vpScrubTime"></div>
+                </div>
+                <div class="vp-row">
+                  <button class="vp-btn vp-text" id="vpPlay" aria-label="Play/Pause">Play</button>
+                  <button class="vp-btn vp-text" id="vpBack" aria-label="Back 10s">-10s</button>
+                  <button class="vp-btn vp-text" id="vpFwd" aria-label="Forward 10s">+10s</button>
+                  <button class="vp-btn vp-icon" id="vpMute" aria-label="Mute"></button>
+                  <span class="vp-time" id="vpTime">0:00 / 0:00</span>
+                  <div class="vp-spacer"></div>
+                  <button class="vp-btn vp-text" id="vpCaptions" aria-label="Captions">CC</button>
+                  <label class="vp-speed"><span>Speed</span>
+                    <select class="vp-select" id="vpSpeed">
+                      <option value="0.5">0.5×</option>
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1×</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2×</option>
+                    </select>
+                  </label>
+                  <button class="vp-btn vp-text" id="vpFs" aria-label="Fullscreen">Full</button>
+                </div>
+              </div>
+            </div>
+            <section class="watch-room-dock" id="watchRoomDock" hidden aria-label="Watch together room">
+              <div class="watch-dock-head">
+                <div><strong id="watchDockCode"></strong><span id="watchDockStatus"></span></div>
+                <button class="text-btn" id="openWatchRoomBtn" type="button">Room details</button>
+              </div>
+              <div class="watch-dock-members" id="watchDockMembers"></div>
+              <div class="watch-chat" id="watchChatMessages" aria-live="polite"></div>
+              <form class="watch-chat-form" id="watchChatForm">
+                <input id="watchChatInput" maxlength="300" autocomplete="off" placeholder="Message the room">
+                <button class="text-btn primary" type="submit">Send</button>
+              </form>
+            </section>
+            <div class="panel now-card">
+              <h2 id="nowTitle"></h2>
+              <p id="nowPath"></p>
+              <div class="chips" id="nowSubs"></div>
+            </div>
+            <div class="panel study-controls">
+              <div class="learning-mode" role="group" aria-label="Learning mode">
+                <button class="toggle active" id="flowModeBtn">Flow</button>
+                <button class="toggle" id="focusModeBtn">Focus</button>
+              </div>
+              <button class="toggle active" id="captionToggle">Captions</button>
+              <button class="toggle" id="repeatBtn">Repeat cue</button>
+              <button class="toggle" id="rewindBtn">Back 5s</button>
+              <button class="toggle" id="autoNextBtn">Auto Next</button>
+              <button class="toggle" id="autoSyncBtn">Auto sync</button>
+              <button class="toggle" id="syncMinusBtn">−250ms</button>
+              <button class="toggle" id="syncPlusBtn">+250ms</button>
+              <button class="toggle" id="saveEpisodeSyncBtn">Save sync</button>
+              <button class="toggle" id="ankiCueBtn">Create Anki</button>
+              <a class="text-btn" id="openVideo" target="_blank" rel="noreferrer">Open video</a>
+            </div>
+          </div>
+          <aside class="panel transcript">
+            <div class="transcript-head">
+              <h3>Transcriptions</h3>
+              <div class="sub-selects">
+                <label class="sub-pick">Primary<select id="subSelect" class="filter"></select></label>
+                <label class="sub-pick">Secondary<select id="subSelect2" class="filter"></select></label>
+              </div>
+            </div>
+            <div class="sync-readout" id="syncReadout">Sync: 0ms</div>
+            <div id="transcriptBody"></div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="sourcesView" class="view">
+        <div class="sources-dashboard">
+          <header class="sources-header"><div><h1>Sources</h1><p>Immediate requests and background acquisition in one queue.</p></div><button class="text-btn" id="sourceRefreshBtn">Refresh</button></header>
+          <section class="panel source-global-queue">
+            <div class="panel-title"><div><h2>Global progress</h2><span class="fineprint" id="torrentQueueSummary"></span></div><button class="text-btn danger" id="removeDoneBtn">Clear completed</button></div>
+            <div id="torrentQueueStats" class="source-queue-stats"></div>
+            <div id="torrentList" class="source-queue-list"></div>
+          </section>
+
+          <div class="source-mode-tabs" role="tablist" aria-label="Acquisition mode">
+            <button class="source-tab active" data-source-tab="on-demand">On-demand</button>
+            <button class="source-tab" data-source-tab="idle">Idle</button>
+          </div>
+
+          <section class="source-section" data-source-section="on-demand">
+            <div class="on-demand-grid">
+              <section class="panel page-panel on-demand-request">
+                <div class="panel-title"><div><h2>Get something now</h2><span class="fineprint">Explicit requests bypass idle daily limits after confirmation. Use sources you are authorized to access.</span></div></div>
+                <form class="source-finder" id="onDemandSearchForm">
+                  <label for="onDemandSearch">Series or season</label>
+                  <div class="search source-media-search"><input id="onDemandSearch" autocomplete="off" placeholder="Jujutsu Kaisen Season 2"><button type="submit">Search</button></div>
+                  <p class="fineprint" id="onDemandSearchStatus">Choose the exact adaptation or season.</p>
+                  <div class="source-result-list" id="onDemandMediaResults"></div>
+                </form>
+                <div id="onDemandSelection" class="on-demand-selection empty">No series selected.</div>
+                <div class="form-grid on-demand-core-fields">
+                  <label>Search query<input id="onDemandQuery" placeholder="Release search query"></label>
+                  <label>Expected season<input id="onDemandSeason" type="number" min="0" max="99" placeholder="Any"></label>
+                  <label>Quality<input id="onDemandQuality" value="1080p"></label>
+                  <label>Release group<input id="onDemandGroup" placeholder="Any trusted group"></label>
+                  <label>Compatibility<select id="onDemandCompatibility"><option value="browser">Chrome, Safari, and Firefox</option><option value="any">Any codec; conversion may be required</option></select></label>
+                </div>
+                <details class="source-advanced">
+                  <summary>Advanced matching</summary>
+                  <div class="form-grid">
+                    <label>Title aliases<input id="onDemandAliases" placeholder="English, romaji, native"></label>
+                    <label>Required terms<input id="onDemandRequired" placeholder="WEB-DL, MultiSub"></label>
+                    <label>Blocked terms<input id="onDemandExcluded" value="Dub, Recap, NCOP, NCED"></label>
+                    <label>Subcategory<input id="onDemandSubcategory" value="eng"></label>
+                    <label class="checkline"><input id="onDemandBatches" type="checkbox" checked> Allow season batches</label>
+                    <label class="checkline"><input id="onDemandOvas" type="checkbox"> Allow OVAs and specials</label>
+                    <label class="checkline"><input id="onDemandMovies" type="checkbox"> Allow movies</label>
+                  </div>
+                </details>
+                <div class="button-row"><button class="text-btn primary" id="onDemandPreviewBtn" type="button">Find releases</button></div>
+              </section>
+              <section class="panel page-panel on-demand-results">
+                <div class="panel-title"><div><h2>Release preview</h2><span class="fineprint" id="onDemandPreviewSummary">Search first; nothing is queued automatically.</span></div></div>
+                <div id="onDemandCandidateList" class="on-demand-candidate-list"><div class="empty">Matching releases will appear here.</div></div>
+              </section>
+            </div>
+          </section>
+
+          <section class="source-section" data-source-section="idle" hidden>
+            <div class="idle-shell">
+              <aside class="idle-nav">
+                <button class="idle-tab active" data-idle-tab="tracked">Tracked series</button>
+                <button class="idle-tab" data-idle-tab="discovery">Discovery policy</button>
+                <button class="idle-tab" data-idle-tab="guard">Candidate guard</button>
+                <button class="idle-tab" data-idle-tab="health">Library health</button>
+              </aside>
+              <div class="idle-content">
+                <section class="panel page-panel idle-page active" data-idle-page="tracked">
+                  <div class="panel-title"><div><h2>Tracked series</h2><span class="fineprint">Polled automatically within the limits in Discovery policy.</span></div><button class="text-btn primary" id="pollNowBtn">Run idle poll</button></div>
+                  <form class="source-finder" id="sourceMediaSearchForm">
+                    <label for="sourceMediaSearch">Add a tracked series</label>
+                    <div class="search source-media-search"><input id="sourceMediaSearch" autocomplete="off" placeholder="English, romaji, or partial title"><button type="submit">Search</button></div>
+                    <p class="fineprint" id="sourceMediaSearchStatus">Select a result, adjust its rules, then track it.</p>
+                    <div class="source-result-list" id="sourceMediaResults"></div>
+                  </form>
+                  <details class="source-advanced">
+                    <summary>New tracker rules</summary>
+                    <div class="form-grid">
+                      <label>Library title<input id="sourceTitle"></label><label>Search query<input id="sourceQuery"></label>
+                      <label>Group<input id="sourceGroup"></label><label>Quality<input id="sourceQuality" value="1080p"></label>
+                      <label>AniList ID<input id="sourceAnilist"></label><label>Subcategory<input id="sourceSubcategory" value="eng"></label>
+                      <label>Expected season<input id="sourceSeason" type="number" min="0" max="99"></label><label>Title aliases<input id="sourceAliases"></label>
+                      <label>Required terms<input id="sourceRequired"></label><label>Blocked terms<input id="sourceExcluded" value="Dub, Recap, NCOP, NCED"></label>
+                      <label class="checkline"><input id="sourceFirst" type="checkbox" checked> Highest idle priority</label>
+                    </div>
+                    <button class="text-btn primary" id="addSourceBtn" type="button">Track series</button>
+                  </details>
+                  <div id="sourceList" class="stack-list tracked-source-list"></div>
+                </section>
+
+                <section class="panel page-panel idle-page" data-idle-page="discovery">
+                  <div class="panel-title"><div><h2>Discovery policy</h2><span class="fineprint">Controls unattended background acquisition only.</span></div></div>
+                  <div class="form-grid">
+                    <label class="checkline"><input id="discoverEnabled" type="checkbox"> Auto-track ranked series</label>
+                    <label>Rank by<select id="discoverSort"><option value="SCORE_DESC">Highest rated</option><option value="POPULARITY_DESC">Most popular</option><option value="TRENDING_DESC">Trending now</option></select></label>
+                    <label>Candidate count<input id="discoverCount" type="number" min="1" max="50"></label><label>Minimum score<input id="discoverMinScore" type="number" min="0" max="100"></label>
+                    <label class="checkline"><input id="discoverFinished" type="checkbox"> Finished series only</label><label class="checkline"><input id="discoverExcludeNsfw" type="checkbox"> Exclude NSFW metadata</label>
+                    <label>Oldest year<input id="discoverMinYear" type="number" min="1940" max="2100"></label><label>Newest year<input id="discoverMaxYear" type="number" min="0" max="2100" placeholder="No limit"></label>
+                    <label>Maximum episodes<input id="discoverMaxEpisodes" type="number" min="0" placeholder="No limit"></label><label>Priority model<select id="discoverPriorityMode"><option value="balanced">Balanced</option><option value="rating">Ratings</option><option value="popular">Popularity</option><option value="trending">Trending</option><option value="recent">Recent</option></select></label>
+                    <label>Preferred genres<input id="discoverPreferredGenres"></label><label>Excluded genres<input id="discoverExcludedGenres"></label>
+                    <label>Audio<select id="acquisitionAudio"><option value="japanese_only">Japanese only</option></select></label><label>Subtitles<select id="acquisitionSubs"><option value="english_required">English required</option></select></label>
+                    <label>Trusted groups<input id="acquisitionGroups"></label><label>New items per series/day<input id="acquisitionSeriesLimit" type="number" min="1" max="10"></label>
+                    <label>Compatibility<select id="acquisitionCompatibility"><option value="browser">Browser-universal releases</option><option value="any">Any codec</option></select></label>
+                    <label>New series per day<input id="acquisitionDailySeriesLimit" type="number" min="1" max="3"></label><label>Global pending limit<input id="acquisitionGlobalLimit" type="number" min="1" max="100"></label>
+                    <label class="checkline"><input id="acquisitionMovies" type="checkbox"> Allow movies</label><label class="checkline"><input id="acquisitionOvas" type="checkbox"> Allow OVAs and specials</label>
+                    <label class="checkline"><input id="acquisitionBatches" type="checkbox"> Allow batches</label>
+                  </div>
+                  <div class="button-row"><button class="text-btn primary" id="saveDiscoverBtn">Save idle policy</button><button class="text-btn" id="discoverNowBtn">Run idle poll</button><button class="text-btn" id="previewPollBtn">Preview decisions</button></div>
+                </section>
+
+                <section class="panel page-panel idle-page" data-idle-page="guard">
+                  <div class="panel-title"><h2>Candidate guard</h2><span id="candidateScan" class="fineprint"></span></div><div id="candidateList" class="stack-list"></div>
+                </section>
+
+                <section class="panel page-panel idle-page" data-idle-page="health">
+                  <div class="panel-title"><h2>Library health</h2><div class="head-actions"><button class="text-btn" id="healthRefreshBtn">Scan</button><button class="text-btn" id="healthWebMediaBtn">Make web copies</button><button class="text-btn" id="healthExtractBtn">Extract subs</button><button class="text-btn" id="healthJimakuBtn">Fetch JP subs</button></div></div>
+                  <div id="healthSummary" class="stats-grid"></div><div class="health-tools"><select id="healthFilter" class="filter"><option value="all">All episodes</option><option value="need_web_copy">Not browser-playable</option><option value="no_subs">No subtitles</option><option value="missing_ja">Missing JP</option><option value="missing_en">Missing EN</option><option value="ok">Fully ready</option></select><input id="healthSearch" class="filter" placeholder="Filter by title..."></div><div id="healthList" class="stack-list"></div>
+                </section>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="learningView" class="view">
+        <div class="learning-dashboard">
+          <header class="learning-header">
+            <div><h1>Learning map</h1><p>Evidence from immersion, retrieval, and Anki maintenance.</p></div>
+            <div class="button-row"><button class="text-btn" id="markSessionBtn">Log 25 min</button><button class="text-btn" id="ankiTestBtn">Test Anki</button></div>
+          </header>
+          <div id="learningStats" class="learning-kpis"></div>
+          <section class="panel page-panel learning-flow-panel">
+            <div class="panel-title"><h2>Memory state flow</h2><span class="fineprint" id="adaptiveDecision"></span></div>
+            <div id="learningStateMap" class="learning-state-map"></div>
+          </section>
+          <div class="learning-dashboard-grid">
+            <section class="panel page-panel">
+              <div class="panel-title"><h2>Immersion signal</h2><span class="fineprint" id="immersionTotal"></span></div>
+              <div id="learningGoal" class="learning-goal"></div>
+              <div id="learningModes" class="mode-breakdown"></div>
+            </section>
+            <section class="panel page-panel">
+              <div class="panel-title"><h2>Retrieval telemetry</h2><span class="fineprint">Anki bridge</span></div>
+              <div id="retrievalTelemetry" class="telemetry-list"></div>
+            </section>
+          </div>
+          <section class="panel page-panel learning-evidence-panel">
+            <div class="panel-title"><h2>Vocabulary evidence</h2><button class="text-btn" id="addWordBtn">Mark known</button></div>
+            <div class="learning-tools">
+              <input class="filter" id="knownWordInput" placeholder="Mark a word known manually">
+              <input class="filter" id="wordFilter" placeholder="Filter tracked words...">
+              <select class="filter" id="wordStageFilter">
+                <option value="all">All states</option><option value="maintained">Maintained</option><option value="retrievable">Retrievable</option><option value="grounded">Grounded</option><option value="noticed">Noticed</option><option value="encountered">Encountered</option><option value="declared_known">Declared known</option><option value="ignored">Ignored</option>
+              </select>
+            </div>
+            <div id="wordProgressList" class="learning-evidence-list"></div>
+          </section>
+          <div class="learning-dashboard-grid">
+            <section class="panel page-panel"><div class="panel-title"><h2>Episode activity</h2><span class="fineprint">Per account</span></div><div id="episodeProgressList" class="stack-list"></div></section>
+            <section class="panel page-panel"><div class="panel-title"><h2>Anki outbox</h2><span class="fineprint" id="outboxStatus"></span></div><div id="cardLog" class="stack-list"></div></section>
+          </div>
+          <section class="panel page-panel">
+            <div class="panel-title"><h2>Causal research</h2><span class="fineprint">Shadow mode only</span></div>
+            <div id="causalStatus" class="causal-status"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="settingsView" class="view">
+        <div class="settings-shell">
+          <aside class="settings-nav">
+            <button class="settings-tab active" data-settings-tab="accounts">Account</button>
+            <button class="settings-tab" data-settings-tab="subtitles">Subtitles</button>
+            <button class="settings-tab" data-settings-tab="automation">Automation</button>
+            <button class="settings-tab" data-settings-tab="japanese">Japanese</button>
+            <button class="settings-tab" data-settings-tab="anki">Anki</button>
+            <button class="settings-tab" data-settings-tab="apis">APIs</button>
+            <button class="settings-tab" data-settings-tab="player">Player</button>
+            <button class="settings-tab" data-settings-tab="library">Library</button>
+            <button class="settings-tab" data-settings-tab="storage">Storage</button>
+            <button class="settings-tab" data-settings-tab="system">System</button>
+          </aside>
+          <div class="settings-content">
+            <section class="settings-page active" id="settings-accounts">
+              <div class="account-session-bar"><div><h1>Account</h1><p class="fineprint" id="signedInSummary"></p></div><button class="text-btn danger" id="logoutBtn" type="button">Log out</button></div>
+              <div class="profile-picture-editor">
+                <div class="profile-picture-preview"><img id="profileAvatarPreview" alt="" hidden><span id="profileAvatarInitial">A</span></div>
+                <div><h2 class="subhead">Profile picture</h2><p class="fineprint">Shown to people in your watch rooms.</p><div class="button-row"><label class="text-btn avatar-file-button">Choose image<input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="text-btn primary" id="uploadAvatarBtn" type="button">Upload</button><button class="text-btn" id="removeAvatarBtn" type="button">Remove</button></div></div>
+              </div>
+              <div id="accountAdminControls">
+                <h2 class="subhead">Create a local account</h2>
+                <p class="fineprint">No email or verification. Each account gets private progress, vocabulary, cards, subtitle offsets, and preferences.</p>
+                <form id="createAccountForm">
+                  <div class="form-grid">
+                    <label>Username<input id="newAccountUsername" autocomplete="off" placeholder="sebastian" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_-]+"></label>
+                    <label>Display name<input id="newAccountDisplay" autocomplete="off" placeholder="Sebastian" maxlength="60"></label>
+                    <label>Password<input id="newAccountPassword" type="password" autocomplete="new-password" required minlength="8"><span class="field-hint">At least 8 characters</span></label>
+                    <button class="text-btn primary form-button" id="createAccountBtn" type="submit">Create account</button>
+                  </div>
+                  <div class="form-error" id="createAccountError" role="alert"></div>
+                </form>
+                <div class="button-row"><label class="checkline"><input id="openRegistration" type="checkbox"> Allow account creation from the sign-in screen</label><button class="text-btn" id="saveAccountSettingsBtn" type="button">Save access policy</button></div>
+              </div>
+            </section>
+            <section class="settings-page" id="settings-subtitles">
+              <h1>Subtitles</h1>
+              <div class="form-grid">
+                <label>Subtitle location<select id="settingSubtitleMode"><option value="sidecar">Sidecar only</option><option value="overlay">Player only</option><option value="both">Player and sidecar</option></select></label>
+                <label>Default subtitle<select id="settingDefaultSub"><option value="ja">Japanese first</option><option value="en">English first</option><option value="any">Any available</option></select></label>
+                <label>Subtitle scale<input id="settingSubtitleScale" type="number" min="0.7" max="1.8" step="0.05"></label>
+                <label>Platform sync offset ms<input id="settingGlobalOffset" type="number" step="50"></label>
+                <label class="checkline"><input id="settingPauseOnCue" type="checkbox"> Pause at cue end</label>
+              </div>
+              <button class="text-btn primary" id="saveSubtitleSettingsBtn">Save subtitle settings</button>
+            </section>
+            <section class="settings-page" id="settings-automation">
+              <h1>Automation</h1>
+              <div class="form-grid">
+                <label class="checkline"><input id="settingAutoExtract" type="checkbox"> Extract embedded subtitles after downloads</label>
+                <label class="checkline"><input id="settingAutoJimaku" type="checkbox"> Fetch Jimaku JP subtitles during postprocess</label>
+                <label class="checkline"><input id="settingAutoArtwork" type="checkbox"> Refresh AniList cover art</label>
+                <label>Poll interval seconds<input id="settingPollInterval" type="number" min="300" step="60"></label>
+                <label>Watch interval seconds<input id="settingWatchInterval" type="number" min="15" step="5"></label>
+              </div>
+              <div class="button-row">
+                <button class="text-btn primary" id="saveAutomationSettingsBtn">Save automation</button>
+                <button class="text-btn" id="runFullAutomationBtn">Run full automation now</button>
+              </div>
+            </section>
+            <section class="settings-page" id="settings-japanese">
+              <h1>Japanese</h1>
+              <div class="form-grid">
+                <label class="checkline"><input id="settingFurigana" type="checkbox"> Show furigana over kanji</label>
+                <label class="checkline"><input id="settingPitchColor" type="checkbox"> Color words by pitch accent</label>
+                <label class="checkline"><input id="settingWordLookup" type="checkbox"> Click a word for the popup dictionary</label>
+              </div>
+              <div class="pitch-legend">
+                <span class="pa-heiban">平板 heiban</span>
+                <span class="pa-atamadaka">頭高 atamadaka</span>
+                <span class="pa-nakadaka">中高 nakadaka</span>
+                <span class="pa-odaka">尾高 odaka</span>
+              </div>
+              <h2 class="subhead">Dictionaries</h2>
+              <p class="fineprint">Enable several dictionaries at once. Results are merged and labeled by source.</p>
+              <div id="dictionaryList" class="stack-list dictionary-list"></div>
+              <div class="form-grid dictionary-import">
+                <label>Dictionary name<input id="dictionaryName" placeholder="My frequency glossary"></label>
+                <label>JSON or CSV file<input id="dictionaryFile" type="file" accept=".json,.csv,application/json,text/csv"></label>
+                <button class="text-btn form-button" id="importDictionaryBtn" type="button">Import dictionary</button>
+              </div>
+              <div class="form-grid">
+                <label class="checkline"><input id="dictLinkJisho" type="checkbox"> Jisho lookup link</label>
+                <label class="checkline"><input id="dictLinkWeblio" type="checkbox"> Weblio lookup link</label>
+                <label class="checkline"><input id="dictLinkKotobank" type="checkbox"> Kotobank lookup link</label>
+                <label class="checkline"><input id="dictLinkJpdb" type="checkbox"> JPDB lookup link</label>
+              </div>
+              <label class="full">Popup dictionary custom CSS
+                <textarea id="settingDictCss" rows="6" placeholder=".dict-popup { --accent: #ff9ccc; }&#10;.dict-gloss { font-size: 1rem; }"></textarea>
+              </label>
+              <button class="text-btn primary" id="saveJapaneseSettingsBtn">Save Japanese settings</button>
+            </section>
+            <section class="settings-page" id="settings-anki">
+              <h1>Anki</h1>
+              <div class="bridge-status" id="ankiBridgeStatus"></div>
+              <div class="button-row">
+                <button class="text-btn primary" id="createPairingBtn" type="button">Create pairing code</button>
+                <button class="text-btn" id="refreshBridgeBtn" type="button">Refresh status</button>
+                <button class="text-btn danger" id="deleteTelemetryBtn" type="button">Delete review telemetry</button>
+              </div>
+              <div class="form-grid">
+                <label class="checkline"><input id="settingLearningInterventions" type="checkbox"> Enable primers and scene echoes</label>
+                <label class="checkline"><input id="settingAnkiOutbox" type="checkbox"> Enable desktop bridge card queue</label>
+                <label class="checkline"><input id="settingAnkiTelemetry" type="checkbox"> Accept review telemetry</label>
+                <label class="checkline"><input id="settingAciShadow" type="checkbox"> Enable shadow causal assignments</label>
+              </div>
+              <div class="form-grid">
+                <label>AnkiConnect URL<input id="settingAnkiUrl" placeholder="http://127.0.0.1:8765"></label>
+                <label>Deck<input id="settingAnkiDeck" placeholder="AnimePi Immersion"></label>
+                <label>Model / note type<input id="settingAnkiModel" placeholder="Basic"></label>
+                <label class="checkline"><input id="settingAutoCards" type="checkbox"> Auto-create card when marking cue</label>
+              </div>
+              <h2 class="subhead">Field mapping (one-click mining)</h2>
+              <p class="fineprint">Enter your note type's field names. Leave blank to skip. If none are set, the Front/Back fallback is used.</p>
+              <div class="form-grid">
+                <label>Expression → field<input id="settingAnkiExpr" placeholder="Expression"></label>
+                <label>Reading → field<input id="settingAnkiReading" placeholder="Reading"></label>
+                <label>Glossary → field<input id="settingAnkiGlossary" placeholder="Glossary"></label>
+                <label>Sentence → field<input id="settingAnkiSentence" placeholder="Sentence"></label>
+                <label>Pitch → field<input id="settingAnkiPitch" placeholder="Pitch"></label>
+                <label>Audio → field<input id="settingAnkiAudio" placeholder="Audio"></label>
+                <label>Screenshot → field<input id="settingAnkiScreenshot" placeholder="Image"></label>
+                <label>Source → field<input id="settingAnkiSource" placeholder="Source"></label>
+                <label>Learning evidence → field<input id="settingAnkiEvidence" placeholder="Evidence"></label>
+                <label>Front (fallback)<input id="settingAnkiFront" placeholder="Front"></label>
+                <label>Back (fallback)<input id="settingAnkiBack" placeholder="Back"></label>
+              </div>
+              <button class="text-btn primary" id="saveAnkiSettingsBtn">Save Anki settings</button>
+            </section>
+            <section class="settings-page" id="settings-apis">
+              <h1>APIs</h1>
+              <div class="form-grid">
+                <label>Jimaku token<input id="settingJimakuToken" type="password" placeholder="Paste token"></label>
+                <label class="checkline"><input id="settingAllowAniList" type="checkbox"> Use AniList metadata/cover art</label>
+              </div>
+              <div class="button-row">
+                <button class="text-btn primary" id="saveApiSettingsBtn">Save API settings</button>
+                <button class="text-btn" id="jimakuBtn">Fetch JP subtitles</button>
+              </div>
+            </section>
+            <section class="settings-page" id="settings-player">
+              <h1>Player</h1>
+              <div class="form-grid">
+                <label class="checkline"><input id="settingAutoNext" type="checkbox"> Auto next episode</label>
+                <label class="checkline"><input id="settingRememberProgress" type="checkbox"> Remember progress for this account</label>
+                <label class="checkline"><input id="settingPreferExternal" type="checkbox"> Prefer external player link for MKV</label>
+                <label>Daily immersion goal minutes<input id="settingDailyGoal" type="number" min="1" step="5"></label>
+              </div>
+              <button class="text-btn primary" id="savePlayerSettingsBtn">Save player settings</button>
+              <div class="playback-lab">
+                <div class="section-heading"><h2>Playback compatibility</h2><button class="text-btn" id="runPlaybackLabBtn" type="button">Run check</button></div>
+                <div class="stats-grid" id="playbackLabResults"></div>
+              </div>
+            </section>
+            <section class="settings-page" id="settings-library">
+              <h1>Library</h1>
+              <div class="form-grid">
+                <label class="checkline"><input id="settingShowExtras" type="checkbox"> Show extras and duplicate library folders</label>
+                <label>Hidden series<input id="settingHiddenSeries" placeholder="Shingeki no Kyojin, NCOP collection"></label>
+              </div>
+              <button class="text-btn primary" id="saveLibrarySettingsBtn">Save library settings</button>
+            </section>
+            <section class="settings-page" id="settings-storage">
+              <div class="section-heading"><div><h1>Storage</h1><p class="fineprint">Preview reclaimable space before removing generated copies or moving cold series.</p></div><button class="text-btn" id="previewStorageBtn">Preview</button></div>
+              <div class="form-grid">
+                <div class="fineprint">AnimePi keeps one verified browser-universal video per episode. Sources are replaced only after subtitle preservation and decode checks pass.</div>
+                <label>Playback resolution<select id="mediaMaxHeight"><option value="720">720p compact</option><option value="1080">1080p larger</option></select></label>
+                <label>Compression quality<input id="mediaCrf" type="number" min="20" max="30" step="1"></label>
+                <label>Archive destination<input id="storageArchiveDir" placeholder="/mnt/archive/anime or /mnt/nas/anime"></label>
+                <label>Cold after days<input id="storageColdDays" type="number" min="0" step="1"></label>
+                <label>Episode complete at %<input id="storageCompletePercent" type="number" min="50" max="100" step="1"></label>
+                <label>Storage warning at %<input id="storageHighWater" type="number" min="50" max="99" step="1"></label>
+                <label>Target after cleanup %<input id="storageTarget" type="number" min="20" max="95" step="1"></label>
+              </div>
+              <div class="button-row"><button class="text-btn primary" id="saveStorageSettingsBtn">Save policy</button><button class="text-btn danger" id="applyStorageBtn" disabled>Apply selected</button></div>
+              <div id="storagePlanSummary" class="storage-plan-summary"></div>
+              <div id="storageCandidateList" class="stack-list"></div>
+            </section>
+            <section class="settings-page" id="settings-system">
+              <div class="section-heading"><div><h1>Pi system</h1><p class="fineprint">Live health and storage usage from the Raspberry Pi.</p></div><button class="text-btn" id="refreshSystemBtn">Refresh</button></div>
+              <div id="systemTelemetry"><div class="empty">Open this page to load telemetry.</div></div>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="primerDialog" class="learning-dialog">
+      <div class="learning-dialog-head"><h2 id="primerTitle">Before this episode</h2><button class="dict-close" id="closePrimerBtn" aria-label="Close">Close</button></div>
+      <div id="primerItems" class="learning-cards"></div>
+      <div class="button-row">
+        <button class="text-btn primary" id="usePrimerBtn">Begin with these</button>
+        <button class="text-btn" id="skipPrimerBtn">Start episode</button>
+      </div>
+    </dialog>
+
+    <dialog id="echoDialog" class="learning-dialog">
+      <div class="learning-dialog-head"><h2>Scene echo</h2><button class="dict-close" id="closeEchoBtn" aria-label="Close">Close</button></div>
+      <div id="echoItem" class="learning-cards"></div>
+      <div class="echo-actions">
+        <button class="text-btn" data-echo="knew">Knew it</button>
+        <button class="text-btn" data-echo="almost">Almost</button>
+        <button class="text-btn" data-echo="missed">Didn't know</button>
+      </div>
+    </dialog>
+
+    <dialog id="watchTogetherDialog" class="watch-dialog">
+      <div class="learning-dialog-head"><div><h2>Watch together</h2><p class="fineprint" id="watchEpisodeLabel">Choose an episode first.</p></div><button class="dict-close" id="closeWatchTogetherBtn" aria-label="Close">Close</button></div>
+      <section id="watchRoomSetup">
+        <button class="text-btn primary watch-create" id="createWatchRoomBtn" type="button">Create room for this episode</button>
+        <div class="watch-join"><label>Room code<input id="watchRoomCode" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="ABCD2345"></label><button class="text-btn" id="joinWatchRoomBtn" type="button">Join</button></div>
+      </section>
+      <section id="watchRoomActive" hidden>
+        <div class="watch-room-heading"><div><span class="fineprint">Room code</span><strong id="activeWatchCode"></strong></div><button class="text-btn" id="copyWatchCodeBtn" type="button">Copy code</button></div>
+        <div class="watch-status" id="watchRoomStatus"></div>
+        <div class="watch-members" id="watchMemberList"></div>
+        <div class="button-row"><button class="text-btn danger" id="leaveWatchRoomBtn" type="button">Leave room</button></div>
+      </section>
+    </dialog>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <dialog class="source-dialog" id="sourceDialog">
+    <form method="dialog">
+      <div class="panel-title"><h2>Configure source</h2><button class="icon-btn" value="cancel" aria-label="Close">&#215;</button></div>
+      <input id="editSourceIndex" type="hidden">
+      <div class="form-grid">
+        <label>Library title<input id="editSourceTitle"></label>
+        <label>Search query<input id="editSourceQuery"></label>
+        <label>Title aliases<input id="editSourceAliases" placeholder="Comma separated"></label>
+        <label>Release group<input id="editSourceGroup"></label>
+        <label>Quality<input id="editSourceQuality"></label>
+        <label>Expected season<input id="editSourceSeason" type="number" min="0" max="99" placeholder="Any"></label>
+        <label>Required terms<input id="editSourceRequired" placeholder="All must appear"></label>
+        <label>Blocked terms<input id="editSourceExcluded" placeholder="Any match is rejected"></label>
+        <label class="checkline"><input id="editSourceEnabled" type="checkbox"> Acquisition enabled</label>
+      </div>
+      <div class="button-row"><button class="text-btn primary" id="saveSourceEditBtn" type="button">Save source</button></div>
+    </form>
+  </dialog>
+  <div class="dict-popup" id="dictPopup" hidden></div>
+  <style id="dictCustomCss"></style>
+  <script src="/static/app.js?v=20260716-playback-sync-5"></script>
+</body>
+</html>

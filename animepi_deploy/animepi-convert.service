@@ -1,0 +1,21 @@
+[Unit]
+Description=AnimePi verified media conversion worker
+After=animepi.service mnt-hdd.mount
+RequiresMountsFor=/mnt/hdd
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/animepi
+Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/pi/animepi/animepi_media.py --daemon --newest-first
+Restart=on-failure
+RestartSec=30
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=10%
+CPUWeight=10
+
+[Install]
+WantedBy=multi-user.target

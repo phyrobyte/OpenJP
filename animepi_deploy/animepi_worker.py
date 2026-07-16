@@ -66,7 +66,7 @@ def run_job(cfg, job, jobs, media):
             segments = whisper_segments(
                 video,
                 policy.get("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli"),
-                policy.get("model", "/home/pi/animepi/models/ggml-small-q5_0.bin"),
+                policy.get("model", "/home/pi/animepi/models/ggml-small-q5_1.bin"),
                 policy.get("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin"),
                 source["probe"].get("audio_index"),
             )

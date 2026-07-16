@@ -130,7 +130,7 @@ def load_config(path):
     media.setdefault("interactive_threads", 3)
     subtitle_sync = cfg.setdefault("subtitle_sync", {})
     subtitle_sync.setdefault("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli")
-    subtitle_sync.setdefault("model", "/home/pi/animepi/models/ggml-small-q5_0.bin")
+    subtitle_sync.setdefault("model", "/home/pi/animepi/models/ggml-small-q5_1.bin")
     subtitle_sync.setdefault("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin")
     cfg["_path"] = str(p)
     return cfg
@@ -172,7 +172,7 @@ def write_template(path):
         },
         "subtitle_sync": {
             "whisper_binary": "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli",
-            "model": "/home/pi/animepi/models/ggml-small-q5_0.bin",
+            "model": "/home/pi/animepi/models/ggml-small-q5_1.bin",
             "vad_model": "/home/pi/animepi/models/ggml-silero-v6.2.0.bin",
         },
         "discover": {

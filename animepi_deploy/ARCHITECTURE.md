@@ -8,5 +8,6 @@ Original episode files are authoritative and immutable. Browser playback chooses
 
 Subtitle tracks are parsed into a canonical cue model. Japanese cues align against local Whisper timestamps and Silero voice activity; secondary tracks align against the Japanese timeline. Only high-confidence transforms apply automatically.
 
-The Anki add-on owns the managed note type and reports collection capabilities. The server validates target deck, model, and fields before leasing an outbox item to a paired desktop.
+The Pi runtime pins `whisper.cpp` to commit `080bbbe85230f624f0b52127f1ae1218247989f9` and uses the multilingual `small-q5_1` model with Silero VAD 6.2.0.
 
+The Anki add-on owns the managed note type and reports collection capabilities. The server validates target deck, model, and fields before leasing an outbox item to a paired desktop.

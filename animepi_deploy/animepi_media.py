@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 
 import animepi
+from animepi_app.media import MediaRepository
+from animepi_app.storage import repositories
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v"}
 CANONICAL_VIDEO = "h264"
@@ -662,10 +664,27 @@ def daemon(cfg, lock_path, sleep_seconds=45):
         cfg = animepi.load_config(os.environ.get("ANIMEPI_CONFIG", "/home/pi/animepi/animepi.config.json"))
         with lock_path.open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = process_priority_queue(cfg)
-            if result is None:
-                result = build_canonical_library(cfg, limit=1, newest_first=True)
-        time.sleep(sleep_seconds if result["made"] else max(900, sleep_seconds))
+            db, _documents = repositories(cfg)
+            media = MediaRepository(db, cfg["library_dir"], cfg.get("media", {}).get("rendition_cache_dir"))
+            legacy = load_queue(cfg)
+            if legacy:
+                item = legacy[0]
+                try:
+                    media.request(str(item.get("video") or ""), allow_hevc=False)
+                finally:
+                    update_queue(cfg, lambda current: current[1:])
+            rendition = media.queued()
+            if rendition:
+                try:
+                    media.run(rendition["id"])
+                    print(f"browser rendition ready -> {rendition['id']}", flush=True)
+                except Exception as exc:
+                    print(f"browser rendition failed [{exc}] -> {rendition['id']}", flush=True)
+            media.evict(
+                max_bytes=int(cfg.get("media", {}).get("rendition_cache_gb", 100)) * 1024 ** 3,
+                high_water_percent=int(cfg.get("media", {}).get("cache_high_water_percent", 80)),
+            )
+        time.sleep(sleep_seconds if rendition else max(60, sleep_seconds))
 
 
 def main():
@@ -677,6 +696,7 @@ def main():
     parser.add_argument("--daemon", action="store_true")
     parser.add_argument("--reindex", action="store_true", help="Rebuild the verified media index without converting files.")
     parser.add_argument("--sleep", type=int, default=45)
+    parser.add_argument("--allow-destructive", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     cfg = animepi.load_config(args.config)
     if not shutil_which("ffmpeg") or not shutil_which("ffprobe"):
@@ -690,6 +710,10 @@ def main():
         return
     with lock_path.open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if not args.allow_destructive:
+            raise SystemExit(
+                "In-place conversion is disabled. Queue a managed browser rendition through AnimePi instead."
+            )
         if args.only:
             video = Path(cfg["library_dir"]) / args.only
             if not video.is_file() or is_generated(video):

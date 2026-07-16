@@ -1,0 +1,20 @@
+[Unit]
+Description=AnimePi acquisition and library daemon
+After=network-online.target transmission-daemon.service mnt-hdd.mount
+Wants=network-online.target transmission-daemon.service
+RequiresMountsFor=/mnt/hdd
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/animepi/current
+Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
+Environment=ANIMEPI_APP_DIR=/home/pi/animepi/current/web
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi.py daemon
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+

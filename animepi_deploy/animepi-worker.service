@@ -1,0 +1,19 @@
+[Unit]
+Description=AnimePi persistent administrative job worker
+After=animepi.service mnt-hdd.mount
+RequiresMountsFor=/mnt/hdd
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/animepi/current
+Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi_worker.py --kinds command
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+

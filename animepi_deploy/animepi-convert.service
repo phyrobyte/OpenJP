@@ -6,16 +6,17 @@ RequiresMountsFor=/mnt/hdd
 [Service]
 Type=simple
 User=pi
-WorkingDirectory=/home/pi/animepi
+WorkingDirectory=/home/pi/animepi/current
 Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 /home/pi/animepi/animepi_media.py --daemon --newest-first
+ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi_worker.py --kinds media-rendition
 Restart=on-failure
 RestartSec=30
 Nice=10
 IOSchedulingClass=idle
-CPUQuota=10%
-CPUWeight=10
+CPUQuota=300%
+CPUWeight=80
+MemoryMax=3G
 
 [Install]
 WantedBy=multi-user.target

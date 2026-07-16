@@ -1,0 +1,23 @@
+[Unit]
+Description=AnimePi audio-grounded subtitle synchronization worker
+After=animepi.service mnt-hdd.mount
+RequiresMountsFor=/mnt/hdd
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/animepi/current
+Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi_worker.py --kinds subtitle-sync
+Restart=on-failure
+RestartSec=30
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=35%
+CPUWeight=5
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
+

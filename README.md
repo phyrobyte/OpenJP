@@ -5,28 +5,29 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Raspberry%20Pi-C51A4A?logo=raspberrypi&logoColor=white)](https://www.raspberrypi.com/)
 
-AnimePi is a private Raspberry Pi anime library system with a local web player, subtitle extraction/conversion helpers, acquisition automation, learning telemetry, and an Anki add-on for review sync.
+AnimePi is a private Raspberry Pi anime library system with a local web player, non-destructive browser renditions, audio-grounded subtitle synchronization, acquisition automation, learning telemetry, and an Anki desktop bridge.
 
 ## What It Does
 
 - Tracks configured anime series and can poll Nyaa/Jimaku metadata sources.
 - Organizes finished video files into a local media library.
-- Extracts embedded subtitle tracks and converts `.srt`, `.ass`, and `.ssa` sources into browser-friendly `.vtt`.
+- Preserves source media and serves verified H.264 directly, remuxes compatible streams, or builds authenticated CMAF/fMP4 HLS renditions.
+- Parses ASS/SSA/SRT/VTT through one canonical cue model and aligns Japanese tracks to local Whisper/VAD timestamps.
 - Serves a local web UI for playback, library browsing, profiles, telemetry, and learning data.
-- Provides an Anki add-on bridge for review telemetry and AnimePi card identifiers.
-- Includes tests for acquisition policy, subtitle helpers, media identity, learning, social APIs, and Anki add-on core logic.
+- Provides an authoritative Anki add-on bridge, managed `AnimePi Immersion` schema, durable outbox, and review telemetry.
+- Stores mutable state and persistent jobs in a WAL-mode SQLite database with migration, backup, export, restore, and health commands.
 
 ## Repository Layout
 
 ```text
 animepi_deploy/
-  animepi.py             # acquisition, organization, manifest generation
-  animepi_web.py         # local web server and app API
-  animepi_subs.py        # subtitle extraction/conversion/index helpers
-  animepi_learning.py    # learning profile/card/review helpers
-  animepi_social.py      # watch-room/social helpers
-  web/                   # browser UI assets
-  tests/                 # pytest suite
+  animepi_app/           # persistence, jobs, media, and subtitle domains
+  animepi.py             # acquisition compatibility entrypoint
+  animepi_web.py         # authenticated compatibility API and web entrypoint
+  animepi_worker.py      # persistent command, rendition, and sync worker
+  animepi_admin.py       # migration, backup, health, restore, and benchmarks
+  web/                   # native ES modules, CSS, and pinned hls.js
+  tests/                 # unit and integration tests
 
 animepi_anki_addon/
   core.py                # pure Anki add-on helpers
@@ -40,17 +41,20 @@ animepi_anki_addon/
 cd animepi_deploy
 python3 -m venv .venv
 . .venv/bin/activate
-pip install requests pytest
+pip install -r requirements.txt
+pip install pytest
 python animepi.py init
+python animepi_admin.py --config ./animepi.config.json migrate-state --dry-run
+python animepi_admin.py --config ./animepi.config.json migrate-state
 python animepi.py manifest
 python animepi_web.py --config ./animepi.config.json
 ```
 
-For a Raspberry Pi deployment, copy `animepi_deploy` to `/home/pi/animepi`, edit `animepi.config.json`, then install the provided systemd service/timer files after reviewing paths and service names.
+For Raspberry Pi deployment and rollback details, see [`animepi_deploy/ARCHITECTURE.md`](animepi_deploy/ARCHITECTURE.md). Releases are activated through a versioned directory and `/home/pi/animepi/current` symlink.
 
 ## Anki Add-On
 
-The Anki add-on source lives in `animepi_anki_addon`. Package it as an `.ankiaddon` archive when distributing locally. The add-on validates the AnimePi base URL, restricts plain HTTP to private LAN addresses, scans Anki review rows with an overlap window, and sends review telemetry tagged with `animepi::id::<id>`.
+The Anki add-on source lives in `animepi_anki_addon`. It validates LAN URLs, creates the managed note type and deck idempotently, reports capabilities before accepting queued cards, and synchronizes AnimePi-tagged review telemetry. Existing note types such as `Snow` remain supported through validated field mappings.
 
 ## Development
 
@@ -59,7 +63,7 @@ cd animepi_deploy
 python -m pytest
 ```
 
-The current codebase is intentionally lightweight and mostly standard-library Python. Keep secrets in local config files or environment variables; do not commit `animepi.config.json`, state files, packaged add-ons, or generated media artifacts.
+Keep secrets in local config files or environment variables; do not commit `animepi.config.json`, databases, JSON state backups, models, packaged add-ons, or generated media artifacts.
 
 ## License
 

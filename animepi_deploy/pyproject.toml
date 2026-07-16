@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "animepi"
+version = "0.2.0"
+description = "Private Raspberry Pi anime library, playback, subtitle, and learning system"
+requires-python = ">=3.9"
+dependencies = [
+  "requests>=2.32,<3",
+  "pysubs2==1.8.0",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.116,<1", "uvicorn>=0.35,<1", "pydantic>=2.11,<3"]
+test = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+include = ["animepi_app*"]
+

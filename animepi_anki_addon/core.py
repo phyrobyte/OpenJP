@@ -5,7 +5,14 @@ import re
 from urllib.parse import urlparse
 
 
-ADDON_VERSION = "0.1.0"
+ADDON_VERSION = "0.2.0"
+PROTOCOL_VERSION = 2
+MANAGED_MODEL = "AnimePi Immersion"
+MANAGED_DECK = "AnimePi Immersion"
+MANAGED_FIELDS = (
+    "Sentence", "Expression", "Reading", "Meaning", "Audio", "Image",
+    "Source", "Episode", "Timestamp", "AnimePiID",
+)
 OVERLAP_MS = 7 * 24 * 60 * 60 * 1000
 MAX_BATCH = 1000
 
@@ -53,7 +60,7 @@ def scan_floor(watermark):
 def merge_config(config):
     base = {
         "base_url": "", "token": "", "device_id": "",
-        "telemetry_scope": "japanese", "japanese_searches": ["deck:Japanese"],
+        "telemetry_scope": "animepi", "japanese_searches": ["tag:animepi"],
         "watermark": 0, "enabled": True,
     }
     base.update(config or {})

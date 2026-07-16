@@ -73,6 +73,8 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
+from animepi_app.storage import repositories
+
 try:
     import requests
 except ImportError:
@@ -120,6 +122,16 @@ def load_config(path):
     acquisition = cfg.setdefault("acquisition", {})
     for key, value in DEFAULT_ACQUISITION.items():
         acquisition.setdefault(key, value)
+    media = cfg.setdefault("media", {})
+    media.setdefault("rendition_cache_dir", str(Path(cfg["library_dir"]).parent / ".animepi_renditions"))
+    media.setdefault("rendition_cache_gb", 100)
+    media.setdefault("cache_high_water_percent", 80)
+    media.setdefault("interactive_profile", "720p-superfast")
+    media.setdefault("interactive_threads", 3)
+    subtitle_sync = cfg.setdefault("subtitle_sync", {})
+    subtitle_sync.setdefault("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli")
+    subtitle_sync.setdefault("model", "/home/pi/animepi/models/ggml-small-q5_0.bin")
+    subtitle_sync.setdefault("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin")
     cfg["_path"] = str(p)
     return cfg
 
@@ -142,12 +154,27 @@ def write_template(path):
         "drop_dir": "/mnt/hdd/downloads",
         "state_file": "/mnt/hdd/anime/.animepi_state.json",
         "manifest": "/mnt/hdd/anime/manifest.json",
+        "database": {"path": "/mnt/hdd/anime/.animepi.db"},
         "jimaku_token": "",
         "poll_interval": 1800,
         "watch_interval": 60,
         "sweep_interval": 1800,
         "acquire_min_score": 0,
         "acquisition": DEFAULT_ACQUISITION.copy(),
+        "media": {
+            "rendition_cache_dir": "/mnt/hdd/.animepi_renditions",
+            "rendition_cache_gb": 100,
+            "cache_high_water_percent": 80,
+            "interactive_profile": "720p-superfast",
+            "interactive_threads": 3,
+            "max_temp_c": 78,
+            "resume_temp_c": 70,
+        },
+        "subtitle_sync": {
+            "whisper_binary": "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli",
+            "model": "/home/pi/animepi/models/ggml-small-q5_0.bin",
+            "vad_model": "/home/pi/animepi/models/ggml-silero-v6.2.0.bin",
+        },
         "discover": {
             "enabled": False,
             "sort": "SCORE_DESC",
@@ -194,21 +221,26 @@ def write_template(path):
 
 
 def load_state(cfg):
-    p = Path(cfg["state_file"])
-    if p.exists():
-        state = json.loads(p.read_text())
-        state.setdefault("seen", {})
-        state.setdefault("candidates", [])
-        return state
-    return {"seen": {}, "candidates": []}
+    _db, documents = repositories(cfg)
+    state = documents.load("acquisition_state")
+    if state is None:
+        documents.import_json(
+            "acquisition_state", cfg["state_file"], {"seen": {}, "candidates": []}
+        )
+        state = documents.load("acquisition_state", {"seen": {}, "candidates": []})
+    state.setdefault("seen", {})
+    state.setdefault("candidates", [])
+    return state
 
 
 def save_state(cfg, state):
-    p = Path(cfg["state_file"])
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2))
-    tmp.replace(p)               # atomic on same fs
+    _db, documents = repositories(cfg)
+    documents.save("acquisition_state", state)
+    if not cfg.get("library_dir") and cfg.get("state_file"):
+        p = Path(cfg["state_file"])
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps(state, indent=2))
+        tmp.replace(p)
 
 
 def daily_acquisition_counts(state, day=None):
@@ -1103,7 +1135,7 @@ def build_manifest(cfg):
     each episode carrying its video URL-path plus any en/ja sub paths.
     Paths are relative to library_dir so your frontend can serve them however."""
     lib = Path(cfg["library_dir"])
-    manifest = {"generated": int(time.time()), "series": []}
+    manifest = {"schema_version": 2, "generated": int(time.time()), "series": []}
     if not lib.exists():
         return manifest
 
@@ -1118,16 +1150,40 @@ def build_manifest(cfg):
             if ep is None:
                 continue
             subs = {}
+            subtitle_tracks = []
             for tag in ("en", "ja"):
                 for ext in SUB_EXTS:
                     cand = v.with_suffix(f".{tag}{ext}")
                     if cand.exists():
-                        subs[tag] = str(cand.relative_to(lib))
+                        relative_sub = str(cand.relative_to(lib))
+                        subs[tag] = relative_sub
+                        sub_stat = cand.stat()
+                        track_id = hashlib.sha256(
+                            f"{relative_sub}\0{sub_stat.st_size}\0{sub_stat.st_mtime_ns}".encode()
+                        ).hexdigest()[:32]
+                        subtitle_tracks.append({
+                            "id": track_id, "key": tag, "language": tag,
+                            "path": relative_sub, "format": cand.suffix.lower().lstrip("."),
+                        })
                         break
+            stat = v.stat()
+            digest = hashlib.sha256(str(stat.st_size).encode())
+            with v.open("rb") as handle:
+                digest.update(handle.read(64 * 1024))
+                if stat.st_size > 64 * 1024:
+                    handle.seek(max(0, stat.st_size - 64 * 1024))
+                    digest.update(handle.read(64 * 1024))
+            episode_id = digest.hexdigest()[:32]
             seasons.setdefault(season, []).append({
                 "episode": ep,
+                "episode_id": episode_id,
                 "video": str(v.relative_to(lib)),
                 "subs": subs,
+                "subtitle_tracks": subtitle_tracks,
+                "source": {
+                    "id": episode_id, "container": v.suffix.lower().lstrip("."),
+                    "size": stat.st_size,
+                },
             })
         if not seasons:
             continue

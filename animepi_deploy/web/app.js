@@ -1,3 +1,5 @@
+import { attachHls, destroyHls } from './modules/hls-player.js';
+
 const $ = (id) => document.getElementById(id);
 
 // Clean inline speaker icons (currentColor) — no emoji.
@@ -40,6 +42,7 @@ const state = {
   dictContext: null,
   runtimeOffsetMs: 0,
   secondaryOffsetMs: 0,
+  subtitleSyncStatus: '',
   autoNext: false,
   captionsOn: true,
   wordEventBuffer: [],
@@ -63,6 +66,7 @@ const state = {
   watchAppliedRevision: 0,
   watchNeedsGesture: false,
   sourceProgressTimer: null,
+  hls: null,
 };
 
 const LIBRARY_SHELL_CACHE_KEY = 'animepi_library_shell_v1';
@@ -745,7 +749,7 @@ async function prepareDirectPlayback(ep, direct, onProgress = () => {}) {
   if (!capability.direct) return { supported: false, capability };
   let status = direct.ready ? direct : await post('/api/media/direct', { video: ep.video });
   const deadline = Date.now() + 3 * 60 * 1000;
-  while (!status.ready && ['idle', 'preparing'].includes(status.state) && Date.now() < deadline) {
+  while (!status.ready && ['idle', 'queued', 'running', 'preparing', 'interrupted'].includes(status.state) && Date.now() < deadline) {
     onProgress(status);
     await new Promise(resolve => setTimeout(resolve, 750));
     status = await api(`/api/media/direct?video=${encodeURIComponent(ep.video)}`);
@@ -762,6 +766,7 @@ function startPlayer(ep) {
   state.selectedSeries = state.series.find(s => s.title === ep.title) || state.selectedSeries;
   state.lastProgressAt = Date.now();
   const player = $('player');
+  state.hls = destroyHls(state.hls);
   player.innerHTML = '';
   player.removeAttribute('src');
   player.load();
@@ -842,8 +847,13 @@ function startPlayer(ep) {
       $('nowPath').textContent = `${path} (verified browser media)`;
       $('nowSubs').innerHTML = `<span class="chip">${playbackReadyLabel(ep)}</span> ${subKeys(ep).map(k => `<span class="chip">${escapeHtml(subLabel(k))}</span>`).join('') || '<span class="chip">No sidecar subtitles</span>'}`;
     }
-    player.src = playbackUrl(path, ep.media_version);
-    player.load();
+    const url = playbackUrl(path, ep.media_version);
+    if (path.includes('.m3u8')) {
+      state.hls = attachHls(player, url, message => failPlayback(message, candidate));
+    } else {
+      player.src = url;
+      player.load();
+    }
   };
 
   const browserReady = Boolean(ep.browser_video);
@@ -961,6 +971,7 @@ function startPlayer(ep) {
   };
   player.onerror = () => {
     if (suppressPlayerErrors) return;
+    if (state.hls) return;
     const code = player.error?.code || 0;
     failPlayback(`Playback unavailable (media error ${code})`);
   };
@@ -985,7 +996,9 @@ async function cuesFor(ep, key) {
   const path = key && ep.subs && ep.subs[key];
   if (!path) return [];
   try {
-    const text = await fetch(`/api/subtitle?path=${encodeURIComponent(path)}`).then(r => {
+    const track = (ep.subtitle_tracks || []).find(item => item.key === key || item.path === path);
+    const params = new URLSearchParams({ path, video: ep.video, language: track?.language || key || 'und' });
+    const text = await fetch(`/api/subtitle?${params}`).then(r => {
       if (!r.ok) throw new Error(`Subtitle HTTP ${r.status}`);
       return r.text();
     });
@@ -1411,19 +1424,10 @@ async function createDictCard(entry) {
   }
   const payload = {
     lemma: expr, expression: expr, reading, pos: state.dictContext?.token?.pos || '',
-    deck: cfg.deck || 'AnimePi Immersion', model: cfg.model || 'Basic', fields,
+    deck: cfg.deck || 'AnimePi Immersion', model: cfg.model || 'AnimePi Immersion', fields,
     video: state.selectedEpisode?.video || '', title: state.selectedEpisode?.title || '', media,
   };
-  try {
-    await post('/api/learning/anki-queue', payload);
-  } catch (error) {
-    if (!cfg.use_ankiconnect_fallback) throw error;
-    const note = { deckName: payload.deck, modelName: payload.model, fields, tags: ['animepi', 'mining'] };
-    const res = await fetch(cfg.url || 'http://127.0.0.1:8765', {
-      method: 'POST', body: JSON.stringify({ action: 'addNote', version: 6, params: { note } }),
-    }).then(r => r.json());
-    if (res.error) throw new Error(res.error);
-  }
+  await post('/api/learning/anki-queue', payload);
   queueWordEvent('card_approved', { lemma: expr, reading, pos: state.dictContext?.token?.pos || '' });
   flushWordEvents();
   showToast('Card queued. Open Anki Desktop to import it.');
@@ -1487,42 +1491,40 @@ function scrollActiveTranscriptCue(force = false) {
 }
 
 function updateSyncReadout() {
-  $('syncReadout').textContent = `Primary ${state.runtimeOffsetMs}ms · Secondary ${state.secondaryOffsetMs}ms`;
+  const status = state.subtitleSyncStatus ? ` · ${state.subtitleSyncStatus}` : '';
+  $('syncReadout').textContent = `Primary ${state.runtimeOffsetMs}ms · Secondary ${state.secondaryOffsetMs}ms${status}`;
   updateCue();
 }
 
-function autoSyncTracks() {
-  if (!state.cues.length || !state.cues2.length) {
-    showToast('Auto sync needs primary and secondary subtitle tracks.');
-    return null;
+async function queueSubtitleSync() {
+  const ep = state.selectedEpisode;
+  if (!ep || !state.primaryKey || !ep.subs?.[state.primaryKey]) {
+    showToast('Select a subtitle track first.');
+    return;
   }
-  const primary = state.cues.slice(0, 180).map(c => c.start);
-  const secondary = state.cues2.slice(0, 180).map(c => c.start);
-  const bins = new Map();
-  for (const a of primary) for (const b of secondary) {
-    const delta = a - b;
-    if (Math.abs(delta) <= 30) {
-      const key = Math.round(delta * 10) / 10;
-      bins.set(key, (bins.get(key) || 0) + 1);
-    }
-  }
-  const candidates = [...bins.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24).map(row => row[0]);
-  const quality = offset => secondary.reduce((score, time) => {
-    const shifted = time + offset;
-    let nearest = Infinity;
-    for (const target of primary) nearest = Math.min(nearest, Math.abs(target - shifted));
-    return score + Math.max(0, 1 - nearest / .8);
-  }, 0);
-  const best = candidates.sort((a, b) => quality(b) - quality(a))[0];
-  if (!Number.isFinite(best)) { showToast('No reliable subtitle alignment found.'); return null; }
-  // Treat the secondary track as the timing anchor (normally embedded in the
-  // release) and move the learner's primary track against it.
-  state.runtimeOffsetMs = Math.round(-best * 1000 / 50) * 50;
-  state.secondaryOffsetMs = -state.runtimeOffsetMs;
+  const keys = [state.primaryKey, state.secondaryKey].filter((key, index, all) => key && all.indexOf(key) === index);
+  state.subtitleSyncStatus = 'calibration queued';
   updateSyncReadout();
-  updateCue(true);
-  showToast(`Primary subtitle aligned by ${state.runtimeOffsetMs}ms.`);
-  return { primary: state.runtimeOffsetMs, secondary: state.secondaryOffsetMs };
+  const queued = [];
+  for (const key of keys.sort((a, b) => Number(!a.startsWith('ja')) - Number(!b.startsWith('ja')))) {
+    const track = (ep.subtitle_tracks || []).find(item => item.key === key || item.path === ep.subs[key]);
+    queued.push(await post('/api/subtitle-sync/jobs', {
+      video: ep.video,
+      path: ep.subs[key],
+      language: track?.language || key,
+    }));
+  }
+  const primary = queued[0]?.sync;
+  if (primary?.status === 'ready') {
+    state.subtitleSyncStatus = `synced ${(primary.confidence * 100).toFixed(0)}%`;
+    await loadPlayerSubs(ep);
+  } else if (primary?.status === 'review') {
+    state.subtitleSyncStatus = `needs review ${(primary.confidence * 100).toFixed(0)}%`;
+  } else {
+    state.subtitleSyncStatus = primary?.status || 'queued';
+  }
+  updateSyncReadout();
+  showToast('Audio-grounded subtitle calibration queued. You can keep watching.');
 }
 
 /* ----- Custom video player ------------------------------------------------ */
@@ -2080,9 +2082,9 @@ async function createAnkiCard() {
   if (!cue || !ep) return showToast('Pick a subtitle cue first.');
   const cfg = settings().anki || {};
   const deck = cfg.deck || 'AnimePi Immersion';
-  const model = cfg.model || 'Basic';
-  const front = cfg.front_field || 'Front';
-  const back = cfg.back_field || 'Back';
+  const model = cfg.model || 'AnimePi Immersion';
+  const front = cfg.front_field || 'Sentence';
+  const back = cfg.back_field || 'Meaning';
   const media = await sceneMediaForCue(cue);
   const audio = media.find(item => item.mime === 'audio/mpeg');
   const screenshot = media.find(item => item.mime === 'image/jpeg');
@@ -2812,6 +2814,20 @@ async function refreshBridgeStatus() {
   const status = await api('/api/anki-bridge/status');
   const devices = status.devices || [];
   const summary = status.summary || {};
+  const capabilities = Object.values(status.capabilities || {}).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const capability = capabilities[0] || {};
+  const populate = (id, items, fallback) => {
+    const select = $(id);
+    if (!select) return;
+    const configured = id === 'settingAnkiDeck' ? settings().anki?.deck : settings().anki?.model;
+    const current = select.value || configured || fallback;
+    const names = [...new Set((items || []).map(item => item.name).filter(Boolean))];
+    if (!names.includes(current)) names.unshift(current);
+    select.innerHTML = names.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
+    select.value = current;
+  };
+  populate('settingAnkiDeck', capability.decks, 'AnimePi Immersion');
+  populate('settingAnkiModel', capability.models, 'AnimePi Immersion');
   const deviceRows = devices.map(device => `<div class="stack-row"><strong>${escapeHtml(device.name || 'Anki Desktop')}</strong>
     <span>${device.revoked ? 'revoked' : `last seen ${new Date((device.last_seen || 0) * 1000).toLocaleString()}`}</span>
     ${device.revoked ? '' : `<button class="text-btn danger" data-revoke-device="${escapeHtml(device.id)}">Revoke</button>`}</div>`).join('');
@@ -2820,6 +2836,7 @@ async function refreshBridgeStatus() {
     <div class="stat"><strong>${summary.outbox?.pending || 0}</strong><span>cards waiting</span></div>
     <div class="stat"><strong>${summary.srs?.reviews_30d || 0}</strong><span>reviews in 30 days</span></div>
     <div class="stat"><strong>${summary.adaptive_card_limit ?? 0}</strong><span>new-card limit today</span></div>
+    <div class="stat"><strong>${capability.managed_schema_valid ? 'Ready' : 'Sync needed'}</strong><span>managed note schema</span></div>
   </div><div class="stack-list">${deviceRows}</div>`;
   document.querySelectorAll('[data-revoke-device]').forEach(button => {
     button.onclick = async () => {
@@ -2933,11 +2950,10 @@ function hydrateSettings() {
   $('settingAutoArtwork').checked = s.automation?.auto_artwork !== false;
   $('settingPollInterval').value = state.config?.poll_interval || 1800;
   $('settingWatchInterval').value = state.config?.watch_interval || 60;
-  $('settingAnkiUrl').value = s.anki?.url || 'http://127.0.0.1:8765';
   $('settingAnkiDeck').value = s.anki?.deck || 'AnimePi Immersion';
-  $('settingAnkiModel').value = s.anki?.model || 'Basic';
-  $('settingAnkiFront').value = s.anki?.front_field || 'Front';
-  $('settingAnkiBack').value = s.anki?.back_field || 'Back';
+  $('settingAnkiModel').value = s.anki?.model || 'AnimePi Immersion';
+  $('settingAnkiFront').value = s.anki?.front_field || 'Sentence';
+  $('settingAnkiBack').value = s.anki?.back_field || 'Meaning';
   $('settingAutoCards').checked = !!s.anki?.auto_cards;
   $('settingAnkiExpr').value = s.anki?.fields?.expression || '';
   $('settingAnkiReading').value = s.anki?.fields?.reading || '';
@@ -3010,7 +3026,6 @@ function settingsPayload(section) {
       aci_shadow: $('settingAciShadow').checked,
     },
     anki: {
-      url: $('settingAnkiUrl').value.trim(),
       deck: $('settingAnkiDeck').value.trim(),
       model: $('settingAnkiModel').value.trim(),
       front_field: $('settingAnkiFront').value.trim(),
@@ -3406,17 +3421,7 @@ function wireEvents() {
     $('autoNextBtn').classList.toggle('active', state.autoNext);
   };
   $('autoSyncBtn').onclick = async () => {
-    const offsets = autoSyncTracks();
-    if (offsets == null || !state.selectedEpisode) return;
-    await post('/api/subtitle-offset', {
-      video: state.selectedEpisode.video,
-      offset_ms: offsets.primary,
-    });
-    await post('/api/subtitle-offset', {
-      video: secondaryOffsetKey(state.selectedEpisode.video, state.secondaryKey),
-      offset_ms: offsets.secondary,
-    });
-    await loadState();
+    await queueSubtitleSync().catch(error => showToast(error.message));
   };
   $('syncMinusBtn').onclick = () => { state.runtimeOffsetMs -= 250; updateSyncReadout(); };
   $('syncPlusBtn').onclick = () => { state.runtimeOffsetMs += 250; updateSyncReadout(); };
@@ -3532,11 +3537,6 @@ function wireEvents() {
   };
   $('wordFilter').oninput = renderLearning;
   $('wordStageFilter').onchange = renderLearning;
-  $('ankiTestBtn').onclick = async () => {
-    const url = settings().anki?.url || 'http://127.0.0.1:8765';
-    const res = await fetch(url, { method: 'POST', body: JSON.stringify({ action: 'version', version: 6 }) }).then(r => r.json());
-    showToast(`AnkiConnect version: ${res.result}`);
-  };
   $('authForm').onsubmit = submitAuth;
   $('authModeBtn').onclick = () => showAuthGate(($('authForm').dataset.mode || 'login') !== 'register');
   $('logoutBtn').onclick = async () => {

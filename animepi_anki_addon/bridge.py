@@ -12,7 +12,10 @@ from aqt.operations import QueryOp
 from aqt.qt import QInputDialog, QMenu, QMessageBox, QTimer
 from aqt.utils import showInfo, showWarning, tooltip
 
-from .core import ADDON_VERSION, MAX_BATCH, merge_config, review_payload, scan_floor, validate_base_url
+from .core import (
+    ADDON_VERSION, MANAGED_DECK, MANAGED_FIELDS, MANAGED_MODEL, MAX_BATCH,
+    PROTOCOL_VERSION, merge_config, review_payload, scan_floor, validate_base_url,
+)
 
 
 class Bridge:
@@ -203,6 +206,69 @@ class Bridge:
             "snapshot": self.snapshot(col, config),
         }
 
+    def ensure_managed_schema(self, col):
+        model = col.models.by_name(MANAGED_MODEL)
+        if not model:
+            model = col.models.new(MANAGED_MODEL)
+            for name in MANAGED_FIELDS:
+                col.models.add_field(model, col.models.new_field(name))
+            template = col.models.new_template("Immersion")
+            template["qfmt"] = (
+                '<div class="sentence">{{Sentence}}</div>'
+                '<div class="expression">{{Expression}}</div>{{Audio}}'
+            )
+            template["afmt"] = (
+                '{{FrontSide}}<hr id="answer"><div class="reading">{{Reading}}</div>'
+                '<div class="meaning">{{Meaning}}</div>{{Image}}'
+                '<div class="source">{{Source}} {{Episode}} {{Timestamp}}</div>'
+            )
+            col.models.add_template(model, template)
+            model["css"] = (
+                ".card{font-family:Arial,sans-serif;font-size:28px;text-align:center;color:#202124;background:#fff}"
+                ".sentence{font-size:34px;margin:18px}.expression{font-weight:700}.reading,.meaning{margin:12px}"
+                ".source{font-size:14px;color:#777;margin-top:20px}img{max-width:95%;height:auto}"
+            )
+            col.models.add(model)
+        else:
+            existing = {field["name"] for field in model.get("flds", [])}
+            changed = False
+            for name in MANAGED_FIELDS:
+                if name not in existing:
+                    col.models.add_field(model, col.models.new_field(name))
+                    changed = True
+            if changed:
+                col.models.save(model)
+        col.decks.id(MANAGED_DECK)
+        return model
+
+    def capabilities(self, col, config):
+        models = []
+        for model in col.models.all():
+            models.append({
+                "id": int(model.get("id") or 0), "name": model.get("name", ""),
+                "fields": [field.get("name", "") for field in model.get("flds", [])],
+            })
+        decks = []
+        try:
+            raw_decks = col.decks.all()
+        except AttributeError:
+            raw_decks = []
+        for deck in raw_decks:
+            decks.append({"id": int(deck.get("id") or 0), "name": deck.get("name", "")})
+        searches = []
+        for query in config.get("japanese_searches", [])[:50]:
+            try:
+                count = len(col.find_cards(query))
+                searches.append({"query": query, "matches": count, "valid": True})
+            except Exception as exc:
+                searches.append({"query": query, "matches": 0, "valid": False, "error": str(exc)[:200]})
+        return {
+            "protocol_version": PROTOCOL_VERSION,
+            "addon_version": ADDON_VERSION,
+            "anki_version": getattr(mw, "appVersion", ""),
+            "models": models, "decks": decks, "searches": searches,
+        }
+
     def snapshot(self, col, config):
         due = len(self.scoped_card_ids(col, config, "is:due"))
         new = len(self.scoped_card_ids(col, config, "is:new"))
@@ -232,12 +298,19 @@ class Bridge:
                         written += 1
                 if not written:
                     raise ValueError("None of the configured AnimePi fields exist in this note type.")
+                written_media = []
                 for media in data.get("media", [])[:2]:
                     filename = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(media.get("filename") or ""))[:180]
                     raw = base64.b64decode(str(media.get("data") or ""), validate=True)
                     if not filename or len(raw) > 2 * 1024 * 1024:
                         raise ValueError("AnimePi media payload failed validation.")
                     col.media.write_data(filename, raw)
+                    written_media.append((filename, str(media.get("mime") or "")))
+                for filename, mime in written_media:
+                    if mime.startswith("audio/") and "Audio" in note and not note["Audio"]:
+                        note["Audio"] = f"[sound:{filename}]"
+                    elif mime.startswith("image/") and "Image" in note and not note["Image"]:
+                        note["Image"] = f'<img src="{filename}">'
                 note.tags.extend(tag for tag in data.get("tags", []) if tag not in note.tags)
                 deck_id = col.decks.id(data["deck"])
                 col.add_note(note, deck_id)
@@ -247,8 +320,9 @@ class Bridge:
                 results.append({"id": item_id, "ok": False, "error": str(exc)})
         return results
 
-    def upload_cycle(self, collected, import_results, interactive):
+    def upload_cycle(self, collected, capabilities, import_results, interactive):
         def operation(_col):
+            self.request("POST", "/api/anki-bridge/capabilities", capabilities)
             reviews = collected["reviews"]
             if reviews:
                 self.request("POST", "/api/anki-bridge/reviews", {"reviews": reviews})
@@ -289,11 +363,13 @@ class Bridge:
 
         def fetched(items):
             def collect_and_import(col):
-                return self.collect_reviews(col), self.import_outbox(col, items)
+                self.ensure_managed_schema(col)
+                config = self.config()
+                return self.collect_reviews(col), self.capabilities(col, config), self.import_outbox(col, items)
 
             def completed(result):
-                collected, imports = result
-                self.upload_cycle(collected, imports, interactive)
+                collected, capabilities, imports = result
+                self.upload_cycle(collected, capabilities, imports, interactive)
 
             QueryOp(parent=mw, op=collect_and_import, success=completed).failure(
                 lambda exc: self._fail(exc, interactive)

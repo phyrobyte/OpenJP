@@ -28,9 +28,13 @@ import requests
 import animepi as acquisition
 import animepi_learning as learning
 import animepi_social as social
+from animepi_app.jobs import JobRepository
+from animepi_app.media import MediaRepository
+from animepi_app.storage import repositories
+from animepi_app.subtitles import SubtitleRepository, parse_subtitle, render_vtt, transform_from_record
 
 DEFAULT_CONFIG = os.environ.get("ANIMEPI_CONFIG", "/home/pi/animepi/animepi.config.json")
-APP_DIR = Path("/home/pi/animepi/web")
+APP_DIR = Path(os.environ.get("ANIMEPI_APP_DIR") or (Path(__file__).resolve().parent / "web"))
 CHUNK_SIZE = 1024 * 1024
 SUB_EXTS = (".vtt", ".srt", ".ass", ".ssa")
 ANILIST_API = "https://graphql.anilist.co"
@@ -262,10 +266,7 @@ def set_word_status(prof, lemma, reading="", pos="", status="known", now=None):
 
 
 def load_acquisition_state(cfg):
-    path = cfg.get("state_file")
-    if not path:
-        return {"candidates": [], "candidate_scan": {}}
-    data = load_json(path, {})
+    data = acquisition.load_state(cfg)
     return {
         "candidates": data.get("candidates", []),
         "candidate_scan": data.get("candidate_scan", {}),
@@ -350,8 +351,8 @@ def preview_on_demand(cfg, body, session=None):
     preview_id = uuid.uuid4().hex
     now = int(time.time())
     with ON_DEMAND_LOCK:
-        path = on_demand_state_path(cfg)
-        data = load_json(path, {"previews": {}})
+        _db, documents = repositories(cfg)
+        data = documents.load("on_demand_state", {"previews": {}})
         previews = {
             key: value for key, value in data.get("previews", {}).items()
             if int(value.get("expires", 0)) > now
@@ -359,8 +360,9 @@ def preview_on_demand(cfg, body, session=None):
         previews[preview_id] = {
             "created": now, "expires": now + 3600, "source": source, "candidates": stored,
         }
-        save_json(path, {"previews": dict(list(previews.items())[-20:])})
-        path.chmod(0o600)
+        documents.save("on_demand_state", {"previews": dict(list(previews.items())[-20:])})
+        if not cfg.get("state_file"):
+            save_json(on_demand_state_path(cfg), {"previews": dict(list(previews.items())[-20:])})
     return {
         "preview_id": preview_id, "source": source,
         "candidates": [public_on_demand_candidate(item) for item in stored],
@@ -374,8 +376,8 @@ def preview_on_demand(cfg, body, session=None):
 def queue_on_demand(cfg, preview_id, candidate_id, session=None):
     now = int(time.time())
     with ON_DEMAND_LOCK:
-        path = on_demand_state_path(cfg)
-        data = load_json(path, {"previews": {}})
+        _db, documents = repositories(cfg)
+        data = documents.load("on_demand_state", {"previews": {}})
         preview = data.get("previews", {}).get(str(preview_id or ""))
         if not preview or int(preview.get("expires", 0)) <= now:
             raise ValueError("This release preview expired. Search again.")
@@ -421,8 +423,9 @@ def queue_on_demand(cfg, preview_id, candidate_id, session=None):
             raise RuntimeError("Torrent client is disabled.")
         client.add_magnet(candidate["magnet"])
         candidate.update({"status": "accepted", "reason": reason, "action": "queued", "queued": now})
-        save_json(path, data)
-        path.chmod(0o600)
+        documents.save("on_demand_state", data)
+        if not cfg.get("state_file"):
+            save_json(on_demand_state_path(cfg), data)
         return public_on_demand_candidate(candidate) | {"action": "queued"}
 
 
@@ -437,16 +440,13 @@ def remove_tracked_source(cfg, index, expected_title=""):
 
 
 def prune_source_candidates(cfg, title):
-    path = cfg.get("state_file")
-    if not path:
-        return 0
-    state = load_json(path, {})
+    state = acquisition.load_state(cfg)
     candidates = state.get("candidates", [])
     kept = [item for item in candidates if item.get("series") != title]
     removed = len(candidates) - len(kept)
     if removed:
         state["candidates"] = kept
-        save_json(Path(path), state)
+        acquisition.save_state(cfg, state)
     return removed
 
 
@@ -481,11 +481,10 @@ def default_state():
                 "auto_artwork": True,
             },
             "anki": {
-                "url": "http://127.0.0.1:8765",
                 "deck": "AnimePi Immersion",
-                "model": "Basic",
-                "front_field": "Front",
-                "back_field": "Back",
+                "model": "AnimePi Immersion",
+                "front_field": "Sentence",
+                "back_field": "Meaning",
                 "auto_cards": False,
             },
         },
@@ -502,7 +501,11 @@ def state_path(cfg):
 
 
 def load_state(cfg):
-    data = load_json(state_path(cfg), default_state())
+    _db, documents = repositories(cfg)
+    data = documents.load("web_state")
+    if data is None:
+        documents.import_json("web_state", state_path(cfg), default_state())
+        data = documents.load("web_state", default_state())
     base = default_state()
     data.setdefault("settings", {}).update({k: data.get("settings", {}).get(k, v) for k, v in base["settings"].items()})
     data.setdefault("profiles", base["profiles"])
@@ -531,9 +534,8 @@ def load_state(cfg):
 
 
 def save_state(cfg, data):
-    path = state_path(cfg)
-    save_json(path, data)
-    path.chmod(0o600)
+    _db, documents = repositories(cfg)
+    documents.save("web_state", data)
 
 
 def profile_for(data, pid):
@@ -762,19 +764,19 @@ def direct_stream_identity(cfg, video_rel):
 
 
 def direct_stream_status(cfg, video_rel, source_status=None):
-    source, key, output = direct_stream_identity(cfg, video_rel)
-    status = source_status or browser_media_status(source, probe=True, cfg=cfg)
-    eligible = (
-        status.get("video_codec") == "hevc"
-        and status.get("pixel_format") in ("yuv420p", "yuv420p10le")
+    status = source_status or browser_media_status(
+        Path(cfg["library_dir"]) / video_rel, probe=True, cfg=cfg
     )
-    with DIRECT_STREAM_LOCK:
-        job = dict(DIRECT_STREAM_JOBS.get(key, {}))
-    ready = output.is_file() and output.stat().st_size > 1024 * 1024
-    result = {
-        "eligible": eligible,
-        "ready": ready,
-        "state": "ready" if ready else job.get("state", "idle"),
+    if not cfg.get("state_file"):
+        eligible = status.get("video_codec") == "hevc" and status.get("pixel_format") in ("yuv420p", "yuv420p10le")
+        return {"eligible": eligible, "ready": False, "state": "idle", **status}
+    db, _documents = repositories(cfg)
+    media = MediaRepository(db, cfg["library_dir"], cfg.get("media", {}).get("rendition_cache_dir"))
+    rendition = media.request(video_rel, allow_hevc=True)
+    status = status or rendition.get("playback", {})
+    return {
+        **rendition,
+        "eligible": rendition.get("mode") != "direct",
         "codec_string": status.get("codec_string", ""),
         "profile": status.get("profile", ""),
         "level": status.get("level", 0),
@@ -782,16 +784,9 @@ def direct_stream_status(cfg, video_rel, source_status=None):
         "width": status.get("width", 0),
         "height": status.get("height", 0),
         "bit_rate": status.get("bit_rate", 0),
-        "reason": "hevc_direct" if eligible else "unsupported_source",
+        "reason": "managed_rendition",
+        "media_version": rendition.get("id", ""),
     }
-    if job.get("error"):
-        result["error"] = job["error"]
-    if ready:
-        result.update({
-            "url": f"/stream/{key}.mp4",
-            "media_version": media_version(output),
-        })
-    return result
 
 
 def evict_direct_stream_cache(cfg, keep=None):
@@ -857,20 +852,16 @@ def build_direct_stream(cfg, video_rel, key, source, output):
 
 
 def request_direct_stream(cfg, video_rel):
-    source, key, output = direct_stream_identity(cfg, video_rel)
-    current = direct_stream_status(cfg, video_rel)
-    if not current["eligible"] or current["ready"]:
-        return current
-    with DIRECT_STREAM_LOCK:
-        job = DIRECT_STREAM_JOBS.get(key, {})
-        if job.get("state") != "preparing":
-            DIRECT_STREAM_JOBS[key] = {"state": "preparing", "updated": int(time.time())}
-            threading.Thread(
-                target=build_direct_stream,
-                args=(json.loads(json.dumps(cfg)), video_rel, key, source, output),
-                name=f"animepi-direct-{key[:8]}", daemon=True,
-            ).start()
-    return direct_stream_status(cfg, video_rel)
+    db, _documents = repositories(cfg)
+    media = MediaRepository(db, cfg["library_dir"], cfg.get("media", {}).get("rendition_cache_dir"))
+    rendition = media.request(video_rel, allow_hevc=True)
+    if not rendition.get("ready") and rendition.get("id"):
+        job = JobRepository(db).enqueue(
+            "media-rendition", {"rendition_id": rendition["id"]}, priority=100,
+            dedupe_key=rendition["id"],
+        )
+        rendition.update({"job_id": job["id"]})
+    return {**rendition, "eligible": True, "media_version": rendition.get("id", "")}
 
 
 def device_playback_candidate(status):
@@ -1646,7 +1637,7 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.send_static(APP_DIR / path[len("/static/"):])
             elif path == "/api/auth/status":
                 self.auth_status()
-            elif path.startswith(("/api/", "/media/", "/stream/")) and not self.require_auth():
+            elif path.startswith(("/api/", "/media/", "/stream/", "/hls/")) and not self.require_auth():
                 return
             elif path.startswith("/api/profile/avatar/"):
                 self.send_avatar(path[len("/api/profile/avatar/"):])
@@ -1660,6 +1651,18 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/media/direct":
                 qs = parse_qs(parsed.query)
                 self.send_json(direct_stream_status(self.cfg, qs.get("video", [""])[0]))
+            elif path.startswith("/api/media/renditions/"):
+                rendition_id = path.rsplit("/", 1)[-1]
+                db, _documents = repositories(self.cfg)
+                result = MediaRepository(
+                    db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir")
+                ).get(rendition_id)
+                self.send_json(result or {"error": "Rendition not found."}, status=200 if result else 404)
+            elif path.startswith("/api/jobs/"):
+                job_id = path.rsplit("/", 1)[-1]
+                db, _documents = repositories(self.cfg)
+                result = JobRepository(db).get(job_id)
+                self.send_json(result or {"error": "Job not found."}, status=200 if result else 404)
             elif path == "/api/state":
                 app_state = load_state(self.cfg)
                 self.send_json(public_state(app_state, self.profile_id(app_state)))
@@ -1716,11 +1719,24 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.send_json(storage_plan(self.cfg, app_state, self.profile_id(app_state)))
             elif path == "/api/subtitle":
                 qs = parse_qs(parsed.query)
-                self.send_shifted_subtitle(qs.get("path", [""])[0], int(qs.get("offset_ms", ["0"])[0] or 0))
+                if qs.get("video"):
+                    self.send_synced_subtitle(
+                        qs.get("video", [""])[0], qs.get("path", [""])[0],
+                        qs.get("language", [""])[0], int(qs.get("offset_ms", ["0"])[0] or 0),
+                    )
+                else:
+                    self.send_shifted_subtitle(qs.get("path", [""])[0], int(qs.get("offset_ms", ["0"])[0] or 0))
+            elif path == "/api/subtitle-sync/status":
+                qs = parse_qs(parsed.query)
+                db, _documents = repositories(self.cfg)
+                result = SubtitleRepository(db).sync(qs.get("sync_id", [""])[0])
+                self.send_json(result or {"error": "Subtitle synchronization not found."}, status=200 if result else 404)
             elif path.startswith("/media/"):
                 self.send_media(path[len("/media/"):])
             elif path.startswith("/stream/"):
                 self.send_stream(path[len("/stream/"):])
+            elif path.startswith("/hls/"):
+                self.send_hls(path[len("/hls/"):])
             else:
                 self.send_error(404, "Not found")
         except (BrokenPipeError, ConnectionResetError):
@@ -1760,6 +1776,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             if not self.require_auth():
                 return
             self.send_stream(path[len("/stream/"):], send_body=False)
+        elif path.startswith("/hls/"):
+            if not self.require_auth():
+                return
+            self.send_hls(path[len("/hls/"):], send_body=False)
         else:
             self.send_error(404, "Not found")
 
@@ -1778,7 +1798,7 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/anki-bridge/pair":
                 self.bridge_pair()
                 return
-            elif path in ("/api/anki-bridge/reviews", "/api/anki-bridge/snapshot", "/api/anki-bridge/heartbeat", "/api/anki-bridge/unpair") or (path.startswith("/api/anki-bridge/outbox/") and path.endswith("/result")):
+            elif path in ("/api/anki-bridge/reviews", "/api/anki-bridge/snapshot", "/api/anki-bridge/heartbeat", "/api/anki-bridge/capabilities", "/api/anki-bridge/unpair") or (path.startswith("/api/anki-bridge/outbox/") and path.endswith("/result")):
                 self.bridge_device_post(path)
                 return
             if not self.require_auth():
@@ -1800,6 +1820,24 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/media/direct":
                 body = self.read_json_body()
                 self.send_json(request_direct_stream(self.cfg, body.get("video", "")), status=202)
+            elif path == "/api/media/renditions":
+                body = self.read_json_body()
+                db, _documents = repositories(self.cfg)
+                media = MediaRepository(
+                    db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir")
+                )
+                rendition = media.request(
+                    str(body.get("video") or ""), profile=body.get("profile"),
+                    allow_hevc=bool(body.get("allow_hevc")),
+                )
+                if rendition.get("ready"):
+                    self.send_json(rendition)
+                else:
+                    job = JobRepository(db).enqueue(
+                        "media-rendition", {"rendition_id": rendition["id"]}, priority=100,
+                        dedupe_key=rendition["id"],
+                    )
+                    self.send_json({**rendition, "job_id": job["id"]}, status=202)
             elif path == "/api/profile/avatar":
                 self.update_avatar()
             elif path == "/api/watch/rooms" or path == "/api/watch/rooms/join" or path.startswith("/api/watch/rooms/"):
@@ -1818,6 +1856,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.save_progress()
             elif path == "/api/subtitle-offset":
                 self.save_subtitle_offset()
+            elif path == "/api/subtitle-sync/jobs":
+                self.queue_subtitle_sync()
+            elif path == "/api/subtitle-sync/adjustment":
+                self.save_subtitle_adjustment()
             elif path == "/api/cards":
                 self.save_card()
             elif path == "/api/known-words":
@@ -1859,34 +1901,32 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/discover":
                 self.save_discover()
             elif path == "/api/tasks/poll":
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "poll"], "Poll complete.")
+                self.queue_task("poll")
             elif path == "/api/tasks/poll-preview":
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "preview"], "Candidate preview complete.")
+                self.queue_task("poll-preview")
             elif path == "/api/candidates/approve":
                 self.approve_candidate()
             elif path == "/api/tasks/watch":
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "watch"], "Watch pass complete.")
+                self.queue_task("watch")
             elif path == "/api/tasks/extract-subs":
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "extract"], "Embedded subtitles extracted.")
+                self.queue_task("extract-subs")
             elif path == "/api/tasks/jimaku":
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "jimaku"], "Jimaku subtitles fetched.")
+                self.queue_task("jimaku")
             elif path == "/api/tasks/artwork":
-                self.artwork_task()
+                self.queue_task("artwork")
             elif path == "/api/tasks/postprocess":
-                self.postprocess_task()
+                self.queue_task("postprocess")
             elif path == "/api/tasks/web-media":
                 body = self.read_json_body()
-                limit = str(int(body.get("limit", 5)))
-                self.task(["/usr/bin/python3", "/home/pi/animepi/animepi_media.py", "--limit", limit], f"Canonical media migration complete (batch of {limit}).")
+                self.queue_library_renditions(max(1, min(20, int(body.get("limit", 5)))))
             elif path == "/api/tasks/web-copy":
                 self.web_copy_one()
             elif path == "/api/jp/tokenize":
                 self.jp_tokenize()
             elif path == "/api/tasks/full-automation":
-                self.full_automation_task()
+                self.queue_task("full-automation")
             elif path == "/api/tasks/remove-done":
-                removed = remove_completed_torrents()
-                self.send_json({"ok": True, "message": f"Removed {len(removed)} completed torrent(s).", "removed": removed})
+                self.queue_task("remove-done")
             else:
                 self.send_error(404, "Not found")
         except ConnectionAbortedError:
@@ -2191,6 +2231,53 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             save_state(cfg, app_state)
         self.send_json({"ok": True})
 
+    def queue_subtitle_sync(self):
+        body = self.read_json_body()
+        video = str(body.get("video") or "")
+        subtitle = str(body.get("path") or "")
+        language = str(body.get("language") or "").lower()[:12]
+        if not video or not subtitle:
+            raise ValueError("video and subtitle path are required")
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        source = media.register_source(video)
+        subtitle_path = media.resolve(subtitle)
+        if subtitle_path.suffix.lower() not in SUB_EXTS:
+            raise ValueError("Unsupported subtitle format")
+        if not language:
+            language = "ja" if ".ja." in subtitle_path.name.lower() else "en" if ".en." in subtitle_path.name.lower() else "und"
+        syncs = SubtitleRepository(db)
+        track = syncs.register_track(source["id"], subtitle, language, subtitle_path)
+        audio_fingerprint = hashlib.sha256(
+            f"{source['fingerprint']}\0{source['probe'].get('audio_index')}".encode()
+        ).hexdigest()
+        sync = syncs.enqueue_sync(source["id"], track["id"], audio_fingerprint)
+        if sync["status"] in ("ready", "review"):
+            self.send_json({"ok": True, "sync": syncs.sync(sync["id"])})
+            return
+        job = JobRepository(db).enqueue(
+            "subtitle-sync", {"sync_id": sync["id"]}, priority=50,
+            dedupe_key=sync["id"],
+        )
+        self.send_json({"ok": True, "sync": syncs.sync(sync["id"]), "job": job}, status=202)
+
+    def save_subtitle_adjustment(self):
+        body = self.read_json_body()
+        video = str(body.get("video") or "")
+        if not video:
+            raise ValueError("video is required")
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        source = media.register_source(video)
+        app_state = load_state(self.cfg)
+        profile_id = self.profile_id(app_state)
+        result = SubtitleRepository(db).save_adjustment(
+            profile_id, source["id"], str(body.get("track_id") or ""),
+            max(-120000, min(120000, int(body.get("delta_ms") or 0))),
+            list(body.get("anchors") or [])[:20],
+        )
+        self.send_json({"ok": True, "adjustment": result})
+
     def save_word_events(self):
         body = self.read_json_body()
         events = body.get("events") if isinstance(body.get("events"), list) else []
@@ -2354,6 +2441,23 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             prof = profile_for(app_state, pid)
             if not prof.get("learning_flags", {}).get("anki_outbox"):
                 raise ValueError("The Anki bridge outbox is disabled for this profile.")
+            settings = app_state.get("settings", {}).get("anki", {})
+            body.setdefault("deck", settings.get("deck") or "AnimePi Immersion")
+            body.setdefault("model", settings.get("model") or "AnimePi Immersion")
+            requested_fields = body.get("fields") or {}
+            if body["model"] == "AnimePi Immersion":
+                requested_fields = {
+                    "Sentence": requested_fields.get("Sentence") or requested_fields.get("Front") or body.get("sentence") or body.get("lemma"),
+                    "Expression": body.get("lemma") or body.get("expression"),
+                    "Meaning": requested_fields.get("Meaning") or requested_fields.get("Back") or "",
+                    "AnimePiID": "pending",
+                }
+            target = learning.anki_target_status(
+                prof, body["model"], body["deck"], requested_fields,
+            )
+            if not target["valid"]:
+                self.send_json({"error": target["error"], "anki_schema_required": True}, status=409)
+                return
             item = learning.queue_note(prof, body)
             learning.append_event(cfg, pid, {"kind": "anki_queued", "outbox_id": item["id"], **item["word"], **item["source"]})
             save_state(cfg, app_state)
@@ -2449,9 +2553,11 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             context = self.require_bridge()
             if not context:
                 return
-            app_state, _pid, prof, _device = context
+            app_state, _pid, prof, device = context
             limit = parse_qs(parsed.query).get("limit", ["3"])[0]
-            notes = json.loads(json.dumps(learning.pending_notes(prof, limit))) if prof.get("learning_flags", {}).get("anki_outbox") else []
+            notes = json.loads(json.dumps(
+                learning.pending_notes(prof, limit, device_id=device.get("id"))
+            )) if prof.get("learning_flags", {}).get("anki_outbox") else []
             for item in notes:
                 for media in item.get("note", {}).get("media", []):
                     target = safe_join(self.library_dir, media.get("path") or "")
@@ -2483,6 +2589,18 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 device["version"] = str(body.get("version") or "")[:40]
                 device["anki_version"] = str(body.get("anki_version") or "")[:40]
                 result = {"ok": True, "server_time": int(time.time())}
+            elif path == "/api/anki-bridge/capabilities":
+                result = learning.record_capabilities(prof, device.get("id"), body)
+                db, _documents = repositories(cfg)
+                with db.transaction(immediate=True) as conn:
+                    conn.execute(
+                        """INSERT INTO anki_capabilities(profile_id,device_id,protocol_version,payload,schema_valid,updated_at)
+                           VALUES(?,?,?,?,?,?) ON CONFLICT(profile_id,device_id) DO UPDATE SET
+                           protocol_version=excluded.protocol_version,payload=excluded.payload,
+                           schema_valid=excluded.schema_valid,updated_at=excluded.updated_at""",
+                        (pid, device.get("id"), result["protocol_version"], json.dumps(result),
+                         int(result["managed_schema_valid"]), result["updated"]),
+                    )
             elif path == "/api/anki-bridge/unpair":
                 device["revoked"] = True
                 result = {"ok": True, "device_id": device.get("id")}
@@ -2501,7 +2619,8 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         devices = []
         for device in prof.get("anki_devices", {}).values():
             devices.append({k: v for k, v in device.items() if k != "token_hash"})
-        return {"devices": devices, "summary": self.learning_summary(prof)}
+        return {"devices": devices, "capabilities": prof.get("anki_capabilities", {}),
+                "summary": self.learning_summary(prof)}
 
     def bridge_revoke(self):
         body = self.read_json_body()
@@ -2659,10 +2778,40 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 save_config(self.server.config_path, cfg)
         self.send_json({"ok": True})
 
+    def queue_task(self, task, payload=None):
+        db, _documents = repositories(self.cfg)
+        job = JobRepository(db).enqueue(
+            "command", {"task": task, **(payload or {})}, priority=20,
+            dedupe_key=task,
+        )
+        self.send_json({"ok": True, "message": f"{task} queued.", "job": job}, status=202)
+
     def task(self, args, message):
-        output = run_command(args)
-        self.log_run(message, output)
-        self.send_json({"ok": True, "message": message, "output": output[-4000:]})
+        task = Path(args[1]).stem.replace("animepi_", "") if len(args) > 1 else "task"
+        self.queue_task(task, {"legacy_message": message})
+
+    def queue_library_renditions(self, limit):
+        manifest = enriched_manifest(self.cfg)
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        jobs = JobRepository(db)
+        queued = []
+        for series in manifest.get("series", []):
+            for season in series.get("seasons", []):
+                for episode in season.get("episodes", []):
+                    if len(queued) >= limit:
+                        break
+                    video = episode.get("video")
+                    if not video or episode.get("browser_video"):
+                        continue
+                    rendition = media.request(video, allow_hevc=False)
+                    if rendition.get("ready") or not rendition.get("id"):
+                        continue
+                    queued.append(jobs.enqueue(
+                        "media-rendition", {"rendition_id": rendition["id"]}, priority=5,
+                        dedupe_key=rendition["id"],
+                    ))
+        self.send_json({"ok": True, "message": f"Queued {len(queued)} browser rendition(s).", "jobs": queued}, status=202)
 
     def jp_tokenize(self):
         body = self.read_json_body()
@@ -2800,9 +2949,19 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         # Guard against path traversal: the target must resolve inside the library.
         if safe_join(self.library_dir, video) is None:
             raise ValueError("invalid video path.")
-        item = queue_media_conversion(self.cfg, video)
-        self.log_run(f"Queued browser media: {video}", "Background conversion requested.")
-        self.send_json({"ok": True, "message": "Episode queued for background conversion.", "queue": item})
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        rendition = media.request(video, allow_hevc=False)
+        if rendition.get("ready"):
+            self.send_json({"ok": True, "message": "Episode is browser ready.", "rendition": rendition})
+            return
+        job = JobRepository(db).enqueue(
+            "media-rendition", {"rendition_id": rendition["id"]}, priority=100,
+            dedupe_key=rendition["id"],
+        )
+        self.log_run(f"Queued browser rendition: {video}", f"Job {job['id']}")
+        self.send_json({"ok": True, "message": "Episode queued for browser rendition.",
+                        "rendition": rendition, "job": job}, status=202)
 
     def artwork_task(self):
         cfg = self.cfg
@@ -2886,6 +3045,32 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             file_etag(target, f"vtt:{offset_ms}"), "private, max-age=3600",
         )
 
+    def send_synced_subtitle(self, video_rel, rel_path, language, offset_ms=0):
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        source = media.register_source(video_rel)
+        target = media.resolve(rel_path)
+        if target.suffix.lower() not in SUB_EXTS:
+            self.send_error(404, "Subtitle not found")
+            return
+        syncs = SubtitleRepository(db)
+        track = syncs.register_track(source["id"], rel_path, language or "und", target)
+        result = syncs.result(source["id"], track["id"])
+        transform = transform_from_record(result["transform"]) if result and result["status"] == "ready" else None
+        cache_root = Path(self.cfg["library_dir"]) / ".animepi_subtitle_cache"
+        cache_root.mkdir(exist_ok=True)
+        variant = hashlib.sha256(json.dumps({
+            "track": track["fingerprint"], "transform": result.get("transform") if result else None,
+            "offset": offset_ms,
+        }, sort_keys=True).encode()).hexdigest()[:32]
+        cached = cache_root / f"{variant}.vtt"
+        if not cached.exists():
+            text = render_vtt(parse_subtitle(target), transform, offset_ms)
+            temporary = cached.with_suffix(f".{os.getpid()}.tmp")
+            temporary.write_text(text, encoding="utf-8")
+            temporary.replace(cached)
+        self.send_file_range(cached, cache_seconds=3600)
+
     def send_json(self, obj, status=200, headers=None):
         self.send_bytes(
             json.dumps(obj, indent=2, ensure_ascii=False).encode("utf-8"),
@@ -2952,6 +3137,21 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             pass
         self.send_file_range(target, send_body=send_body, cache_seconds=3600)
 
+    def send_hls(self, requested, send_body=True):
+        match = re.fullmatch(r"([a-f0-9]{32})/(index\.m3u8|init\.mp4|segment_\d{5}\.m4s)", requested)
+        if not match:
+            self.send_error(404, "Rendition asset not found")
+            return
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(
+            db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir")
+        )
+        target = media.asset(match.group(1), match.group(2))
+        if target is None:
+            self.send_error(404, "Rendition asset not found")
+            return
+        self.send_file_range(target, send_body=send_body, cache_seconds=3600)
+
     def send_file_range(self, target, send_body=True, cache_seconds=86400):
         target_stat = target.stat()
         size = target_stat.st_size
@@ -2959,6 +3159,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if target.suffix.lower() == ".mkv":
             ctype = "video/x-matroska"
+        elif target.suffix.lower() == ".m3u8":
+            ctype = "application/vnd.apple.mpegurl"
+        elif target.suffix.lower() == ".m4s":
+            ctype = "video/iso.segment"
         elif target.suffix.lower() == ".vtt":
             ctype = "text/vtt; charset=utf-8"
         elif target.suffix.lower() in (".srt", ".ass", ".ssa"):

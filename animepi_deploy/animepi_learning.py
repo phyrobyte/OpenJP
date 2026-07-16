@@ -52,6 +52,7 @@ def ensure_profile(profile):
     profile.setdefault("anki_devices", {})
     profile.setdefault("anki_pairings", {})
     profile.setdefault("anki_snapshots", [])
+    profile.setdefault("anki_capabilities", {})
     profile.setdefault("experiments", {})
     profile.setdefault("learning_flags", {
         "interventions": False,
@@ -373,6 +374,15 @@ def queue_note(profile, payload, now=None):
     lemma = str(payload.get("lemma") or payload.get("expression") or "").strip()[:120]
     if not lemma:
         raise ValueError("A card expression is required.")
+    idempotency_key = str(payload.get("idempotency_key") or "").strip()[:200]
+    if not idempotency_key:
+        idempotency_key = hashlib.sha256(
+            f"{lemma}\0{payload.get('video', '')}\0{payload.get('cue_start', '')}\0{payload.get('sentence', '')}".encode()
+        ).hexdigest()
+    existing = next((item for item in profile["anki_outbox"]
+                     if item.get("idempotency_key") == idempotency_key and item.get("status") not in ("failed",)), None)
+    if existing:
+        return existing
     item_id = uuid.uuid4().hex
     media = []
     for raw in list(payload.get("media") or [])[:2]:
@@ -380,12 +390,28 @@ def queue_note(profile, payload, now=None):
         path = str(raw.get("path") or "")[:300]
         if filename and path.startswith(".animepi_learning_media/"):
             media.append({"filename": filename, "path": path, "mime": str(raw.get("mime") or "")[:80]})
+    raw_fields = {str(k)[:100]: str(v)[:10000] for k, v in (payload.get("fields") or {}).items() if k and v}
+    model = str(payload.get("model") or "AnimePi Immersion")[:200]
+    if model == "AnimePi Immersion":
+        raw_fields = {
+            "Sentence": raw_fields.get("Sentence") or raw_fields.get("Front") or str(payload.get("sentence") or lemma),
+            "Expression": raw_fields.get("Expression") or lemma,
+            "Reading": raw_fields.get("Reading") or str(payload.get("reading") or ""),
+            "Meaning": raw_fields.get("Meaning") or raw_fields.get("Back") or "",
+            "Audio": raw_fields.get("Audio") or "",
+            "Image": raw_fields.get("Image") or "",
+            "Source": raw_fields.get("Source") or str(payload.get("title") or ""),
+            "Episode": raw_fields.get("Episode") or str(payload.get("episode") or ""),
+            "Timestamp": raw_fields.get("Timestamp") or str(payload.get("cue_start") or ""),
+            "AnimePiID": item_id,
+        }
     item = {
         "id": item_id, "status": "pending", "created": now, "attempts": 0,
+        "idempotency_key": idempotency_key,
         "note": {
             "deck": str(payload.get("deck") or "AnimePi Immersion")[:200],
-            "model": str(payload.get("model") or "Basic")[:200],
-            "fields": {str(k)[:100]: str(v)[:10000] for k, v in (payload.get("fields") or {}).items() if k and v},
+            "model": model,
+            "fields": raw_fields,
             "tags": ["animepi", "mining", f"animepi::id::{item_id}"],
             "media": media,
         },
@@ -397,9 +423,21 @@ def queue_note(profile, payload, now=None):
     return item
 
 
-def pending_notes(profile, limit=3):
+def pending_notes(profile, limit=3, device_id=None, now=None):
     limit = max(1, min(10, int(limit)))
-    return [x for x in profile.get("anki_outbox", []) if x.get("status") in ("pending", "retry")][:limit]
+    now = int(now or time.time())
+    notes = []
+    for item in profile.get("anki_outbox", []):
+        if item.get("status") == "leased" and int(item.get("lease_expires", 0)) <= now:
+            item.update({"status": "retry", "leased_to": "", "lease_expires": 0})
+        if item.get("status") not in ("pending", "retry"):
+            continue
+        if device_id:
+            item.update({"status": "leased", "leased_to": device_id, "lease_expires": now + 300})
+        notes.append(item)
+        if len(notes) >= limit:
+            break
+    return notes
 
 
 def record_export_result(profile, item_id, result):
@@ -411,9 +449,56 @@ def record_export_result(profile, item_id, result):
         item.update({"status": "created", "anki_note_id": int(result.get("note_id") or 0),
                      "anki_card_ids": [int(x) for x in result.get("card_ids", [])[:20]], "completed": int(time.time())})
     else:
-        item.update({"status": "retry" if item["attempts"] < 5 else "failed",
-                     "error": str(result.get("error") or "Unknown Anki error")[:500]})
+        error = str(result.get("error") or "Unknown Anki error")[:500]
+        permanent = any(marker in error.casefold() for marker in (
+            "note type not found", "configured animepi fields", "field mapping", "payload failed validation"
+        ))
+        item.update({"status": "blocked" if permanent else ("retry" if item["attempts"] < 5 else "failed"),
+                     "error": error, "lease_expires": 0, "leased_to": ""})
     return item
+
+
+def record_capabilities(profile, device_id, payload, now=None):
+    ensure_profile(profile)
+    now = int(now or time.time())
+    models = payload.get("models") if isinstance(payload.get("models"), list) else []
+    decks = payload.get("decks") if isinstance(payload.get("decks"), list) else []
+    managed = next((model for model in models if model.get("name") == "AnimePi Immersion"), None)
+    required = {"Sentence", "Expression", "Meaning", "AnimePiID"}
+    schema_valid = bool(managed and required.issubset(set(managed.get("fields") or [])))
+    value = {
+        "protocol_version": max(1, int(payload.get("protocol_version") or 1)),
+        "addon_version": str(payload.get("addon_version") or "")[:40],
+        "anki_version": str(payload.get("anki_version") or "")[:40],
+        "models": models[:200], "decks": decks[:500],
+        "searches": (payload.get("searches") or [])[:50],
+        "managed_schema_valid": schema_valid, "updated": now,
+    }
+    profile["anki_capabilities"][device_id] = value
+    return value
+
+
+def anki_target_status(profile, model="AnimePi Immersion", deck="AnimePi Immersion", fields=None):
+    ensure_profile(profile)
+    active = [
+        (device_id, value) for device_id, value in profile.get("anki_capabilities", {}).items()
+        if device_id in profile.get("anki_devices", {}) and not profile["anki_devices"][device_id].get("revoked")
+    ]
+    if not active:
+        return {"valid": False, "error": "Pair and sync the AnimePi desktop add-on before creating cards."}
+    active.sort(key=lambda item: int(item[1].get("updated", 0)), reverse=True)
+    device_id, capability = active[0]
+    target = next((item for item in capability.get("models", []) if item.get("name") == model), None)
+    if not target:
+        return {"valid": False, "error": f"Anki note type is unavailable: {model}", "device_id": device_id}
+    available = set(target.get("fields") or [])
+    requested = set((fields or {}).keys())
+    if not requested.intersection(available):
+        return {"valid": False, "error": "No queued fields map to the selected Anki note type.", "device_id": device_id}
+    deck_names = {item.get("name") for item in capability.get("decks", [])}
+    if deck not in deck_names:
+        return {"valid": False, "error": f"Anki deck is unavailable: {deck}", "device_id": device_id}
+    return {"valid": True, "device_id": device_id, "model": model, "deck": deck}
 
 
 def ingest_reviews(profile, reviews):

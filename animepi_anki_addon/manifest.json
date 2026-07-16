@@ -2,7 +2,7 @@
   "package": "animepi_bridge",
   "name": "AnimePi Bridge",
   "author": "AnimePi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "homepage": "http://192.168.0.238:8090",
   "conflicts": [],
   "mod": 0,

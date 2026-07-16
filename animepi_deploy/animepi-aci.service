@@ -6,11 +6,11 @@ RequiresMountsFor=/mnt/hdd
 [Service]
 Type=oneshot
 User=pi
-WorkingDirectory=/home/pi/animepi
+WorkingDirectory=/home/pi/animepi/current
 Environment=ANIMEPI_CONFIG=/home/pi/animepi/animepi.config.json
 Environment=ACI_STAGE1_PATH=/home/pi/aci_stage1
 Environment=ACI_LIGHTWEIGHT=1
-ExecStart=/usr/bin/python3 /home/pi/animepi/animepi_aci.py --event-dir /mnt/hdd/anime/.animepi_learning --output /mnt/hdd/anime/.animepi_learning/aci-shadow-report.json
+ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi_aci.py --event-dir /mnt/hdd/anime/.animepi_learning --output /mnt/hdd/anime/.animepi_learning/aci-shadow-report.json
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=10%

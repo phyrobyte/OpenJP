@@ -301,7 +301,7 @@
         <div class="learning-dashboard">
           <header class="learning-header">
             <div><h1>Learning map</h1><p>Evidence from immersion, retrieval, and Anki maintenance.</p></div>
-            <div class="button-row"><button class="text-btn" id="markSessionBtn">Log 25 min</button><button class="text-btn" id="ankiTestBtn">Test Anki</button></div>
+            <div class="button-row"><button class="text-btn" id="markSessionBtn">Log 25 min</button></div>
           </header>
           <div id="learningStats" class="learning-kpis"></div>
           <section class="panel page-panel learning-flow-panel">
@@ -449,9 +449,8 @@
                 <label class="checkline"><input id="settingAciShadow" type="checkbox"> Enable shadow causal assignments</label>
               </div>
               <div class="form-grid">
-                <label>AnkiConnect URL<input id="settingAnkiUrl" placeholder="http://127.0.0.1:8765"></label>
-                <label>Deck<input id="settingAnkiDeck" placeholder="AnimePi Immersion"></label>
-                <label>Model / note type<input id="settingAnkiModel" placeholder="Basic"></label>
+                <label>Deck<select id="settingAnkiDeck"><option>AnimePi Immersion</option></select></label>
+                <label>Model / note type<select id="settingAnkiModel"><option>AnimePi Immersion</option></select></label>
                 <label class="checkline"><input id="settingAutoCards" type="checkbox"> Auto-create card when marking cue</label>
               </div>
               <h2 class="subhead">Field mapping (one-click mining)</h2>
@@ -584,6 +583,7 @@
   </dialog>
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
-  <script src="/static/app.js?v=20260716-playback-sync-5"></script>
+  <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
+  <script type="module" src="/static/app.js?v=20260716-reliability-1"></script>
 </body>
 </html>

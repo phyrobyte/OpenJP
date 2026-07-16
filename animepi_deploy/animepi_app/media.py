@@ -245,6 +245,23 @@ class MediaRepository:
                         if temperature is None or temperature < 70:
                             process.send_signal(signal.SIGCONT)
                             break
+                if segments >= 6 and rendition["mode"] == "transcode" and 0 < speed < 1.1:
+                    profile_index = next(
+                        (index for index, item in enumerate(PROFILES) if item["name"] == rendition["profile"]),
+                        len(PROFILES) - 1,
+                    )
+                    if profile_index < len(PROFILES) - 1:
+                        process.terminate()
+                        process.wait(timeout=30)
+                        fallback = PROFILES[profile_index + 1]["name"]
+                        with self.database.transaction(immediate=True) as conn:
+                            conn.execute(
+                                "UPDATE renditions SET profile=?,status='running',playlist=NULL,progress=0,speed=0,"
+                                "error=?,updated_at=? WHERE id=?",
+                                (fallback, f"Automatic fallback from {rendition['profile']}: measured {speed:.2f}x",
+                                 int(time.time()), rendition_id),
+                            )
+                        return self.run(rendition_id, threads=threads)
                 progress = min(0.999, out_seconds / max(1.0, float(summary.get("duration") or 1)))
                 status = "streaming" if segments >= 6 and playlist.is_file() else "running"
                 if key == "progress":

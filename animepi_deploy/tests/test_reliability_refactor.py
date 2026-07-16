@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import animepi_learning as learning
 from animepi_app.jobs import JobRepository
-from animepi_app.media import direct_playable, rendition_mode, source_fingerprint
+from animepi_app.media import PROFILES, direct_playable, rendition_mode, source_fingerprint
 from animepi_app.storage import Database, DocumentRepository
 from animepi_app.subtitles import Anchor, fit_transform, parse_subtitle, render_vtt
 
@@ -59,6 +59,10 @@ class MediaPolicyTests(unittest.TestCase):
         hevc = {**direct, "video_codec": "hevc", "pixel_format": "yuv420p10le"}
         self.assertEqual(rendition_mode(hevc, allow_hevc=False), "transcode")
         self.assertEqual(rendition_mode(hevc, allow_hevc=True), "hevc-remux")
+        self.assertEqual(
+            [item["name"] for item in PROFILES],
+            ["720p-superfast", "540p-veryfast", "480p-veryfast", "480p-ultrafast"],
+        )
 
     def test_fingerprinting_never_changes_source_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -2828,6 +2828,34 @@ async function refreshBridgeStatus() {
   };
   populate('settingAnkiDeck', capability.decks, 'AnimePi Immersion');
   populate('settingAnkiModel', capability.models, 'AnimePi Immersion');
+  const fieldSettings = settings().anki || {};
+  const configuredFields = {
+    settingAnkiExpr: fieldSettings.fields?.expression || '',
+    settingAnkiReading: fieldSettings.fields?.reading || '',
+    settingAnkiGlossary: fieldSettings.fields?.glossary || '',
+    settingAnkiSentence: fieldSettings.fields?.sentence || '',
+    settingAnkiPitch: fieldSettings.fields?.pitch || '',
+    settingAnkiAudio: fieldSettings.fields?.audio || '',
+    settingAnkiScreenshot: fieldSettings.fields?.screenshot || '',
+    settingAnkiSource: fieldSettings.fields?.source || '',
+    settingAnkiEvidence: fieldSettings.fields?.evidence || '',
+    settingAnkiFront: fieldSettings.front_field || '',
+    settingAnkiBack: fieldSettings.back_field || '',
+  };
+  const populateFields = () => {
+    const model = (capability.models || []).find(item => item.name === $('settingAnkiModel').value);
+    const available = [...new Set(model?.fields || [])];
+    Object.entries(configuredFields).forEach(([id, configured]) => {
+      const select = $(id);
+      const current = select.value || configured;
+      const names = ['', ...available];
+      if (current && !names.includes(current)) names.push(current);
+      select.innerHTML = names.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name || 'Skip')}</option>`).join('');
+      select.value = current;
+    });
+  };
+  populateFields();
+  $('settingAnkiModel').onchange = populateFields;
   const deviceRows = devices.map(device => `<div class="stack-row"><strong>${escapeHtml(device.name || 'Anki Desktop')}</strong>
     <span>${device.revoked ? 'revoked' : `last seen ${new Date((device.last_seen || 0) * 1000).toLocaleString()}`}</span>
     ${device.revoked ? '' : `<button class="text-btn danger" data-revoke-device="${escapeHtml(device.id)}">Revoke</button>`}</div>`).join('');

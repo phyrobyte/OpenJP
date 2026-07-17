@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260717-sync-study-2">
+  <link rel="stylesheet" href="/static/styles.css?v=20260717-learning-speed-1">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -304,16 +304,16 @@
         <div class="learning-dashboard useful-learning">
           <header class="learning-header"><div><h1>Learning</h1><p>Your next useful actions and recent evidence.</p></div><button class="text-btn" id="markSessionBtn">Log 25 min</button></header>
           <section class="learning-band today-band">
-            <div class="panel-title"><h2>Today</h2><span class="fineprint" id="todayLearningNote"></span></div>
-            <div id="learningToday" class="today-learning"></div>
+            <div class="panel-title"><h2>Today</h2><span class="fineprint" id="todayLearningNote">Loading active time...</span></div>
+            <div id="learningToday" class="today-learning"><div class="empty">Loading today's immersion...</div></div>
           </section>
           <section class="learning-band">
             <div class="panel-title"><h2>Recent Vocabulary</h2><div class="learning-tools"><input class="filter" id="knownWordInput" placeholder="Mark a word known"><button class="text-btn" id="addWordBtn">Add</button></div></div>
-            <div id="recentVocabulary" class="recent-vocabulary"></div>
+            <div id="recentVocabulary" class="recent-vocabulary"><div class="empty">Loading recent vocabulary...</div></div>
           </section>
           <div class="learning-dashboard-grid">
-            <section class="learning-band"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal"></span></div><div id="learningWeek"></div><div id="episodeProgressList" class="stack-list"></div></section>
-            <section class="learning-band"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus"></span></div><div id="learningAnki" class="anki-action-state"></div><div id="cardLog" class="stack-list"></div></section>
+            <section class="learning-band"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal">Loading...</span></div><div id="learningWeek"><div class="empty">Loading weekly immersion...</div></div><div id="episodeProgressList" class="stack-list"></div></section>
+            <section class="learning-band"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus">Loading...</span></div><div id="learningAnki" class="anki-action-state"><div class="empty">Loading Anki status...</div></div><div id="cardLog" class="stack-list"></div></section>
           </div>
         </div>
       </section>
@@ -580,6 +580,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260717-sync-study-2"></script>
+  <script type="module" src="/static/app.js?v=20260717-learning-speed-1"></script>
 </body>
 </html>

@@ -155,11 +155,13 @@ class AccountSecurityTests(unittest.TestCase):
         profile["anki_reviews"] = {"1:2": {"rating": 4}}
         profile["anki_review_order"] = ["1:2"]
         profile["anki_pairings"] = {"hash": {"expires": 1}}
+        profile["word_stats"] = {"large": {"lemma": "evidence"}}
         profile["anki_devices"] = {"d": {"id": "d", "token_hash": "secret"}}
         public_profile = animepi_web.public_state(state, "default")["profiles"]["default"]
         self.assertNotIn("anki_reviews", public_profile)
         self.assertNotIn("anki_review_order", public_profile)
         self.assertNotIn("anki_pairings", public_profile)
+        self.assertNotIn("word_stats", public_profile)
         self.assertNotIn("token_hash", public_profile["anki_devices"]["d"])
 
 

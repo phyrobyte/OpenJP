@@ -100,6 +100,21 @@ class SocialApiTests(unittest.TestCase):
         self.assertEqual(image.status_code, 200)
         self.assertEqual(image.headers["Content-Type"], "image/png")
 
+    def test_large_json_bootstrap_is_gzip_encoded(self):
+        state = animepi_web.load_state({"library_dir": str(Path(self.temp.name))})
+        profile = state["profiles"]["profile-host"]
+        profile["progress"] = {
+            f"episode-{index}": {"title": "Episode " + ("x" * 80), "time": index}
+            for index in range(100)
+        }
+        animepi_web.save_state({"library_dir": str(Path(self.temp.name))}, state)
+
+        response = self.host.get(self.url + "/api/state", timeout=3)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Content-Encoding"), "gzip")
+        self.assertIn("profile-host", response.json()["profiles"])
+
     def test_admin_can_create_account_and_validation_error_is_returned(self):
         invalid = self.host.post(
             self.url + "/api/accounts",

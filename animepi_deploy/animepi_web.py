@@ -5,6 +5,7 @@ import argparse
 import base64
 import csv
 import fcntl
+import gzip
 import hashlib
 import hmac
 import io
@@ -225,6 +226,10 @@ def public_state(data, pid):
     profile.pop("anki_reviews", None)
     profile.pop("anki_review_order", None)
     profile.pop("anki_pairings", None)
+    # The dashboard receives its 50 useful rows from /api/learning/summary.
+    # Shipping the full evidence map here duplicated more than a megabyte on
+    # established profiles and blocked every initial view behind that transfer.
+    profile.pop("word_stats", None)
     for device in profile.get("anki_devices", {}).values():
         device.pop("token_hash", None)
     for item in profile.get("anki_outbox", []):
@@ -3297,8 +3302,30 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             "application/json; charset=utf-8", status=status, headers=headers,
         )
 
+    def response_is_compressible(self, data, content_type):
+        return len(data) >= 1024 and (
+            content_type.startswith("text/")
+            or content_type.startswith("application/json")
+            or content_type.startswith("application/javascript")
+            or content_type.startswith("image/svg+xml")
+        )
+
+    def accepts_gzip(self):
+        return "gzip" in {
+            item.split(";", 1)[0].strip().lower()
+            for item in self.headers.get("Accept-Encoding", "").split(",")
+        }
+
     def send_bytes(self, data, content_type, status=200, send_body=True, headers=None):
         headers = dict(headers or {})
+        compressible = self.response_is_compressible(data, content_type)
+        if compressible:
+            vary = {item.strip() for item in headers.get("Vary", "").split(",") if item.strip()}
+            vary.add("Accept-Encoding")
+            headers["Vary"] = ", ".join(sorted(vary))
+        if compressible and self.accepts_gzip():
+            data = gzip.compress(data, compresslevel=5, mtime=0)
+            headers["Content-Encoding"] = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
@@ -3311,16 +3338,21 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def send_cached_bytes(self, data, content_type, etag, cache_control, send_body=True):
-        if self.headers.get("If-None-Match") == etag:
+        compressible = self.response_is_compressible(data, content_type)
+        encoded = compressible and self.accepts_gzip()
+        representation_etag = f'{etag[:-1]}-gzip"' if encoded and etag.endswith('"') else etag
+        if self.headers.get("If-None-Match") == representation_etag:
             self.send_response(304)
-            self.send_header("ETag", etag)
+            self.send_header("ETag", representation_etag)
             self.send_header("Cache-Control", cache_control)
+            if compressible:
+                self.send_header("Vary", "Accept-Encoding")
             self.send_security_headers()
             self.end_headers()
             return
         self.send_bytes(
             data, content_type, send_body=send_body,
-            headers={"ETag": etag, "Cache-Control": cache_control},
+            headers={"ETag": representation_etag, "Cache-Control": cache_control},
         )
 
     def send_security_headers(self):

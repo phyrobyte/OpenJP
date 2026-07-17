@@ -110,7 +110,7 @@ def _stabilize_segments_with_vad(segments, vad_segments):
                 group_start = int(chosen["start_ms"])
                 while chosen_index > 0:
                     previous = speech[chosen_index - 1]
-                    if int(previous["end_ms"]) < group_start - 800 or int(previous["start_ms"]) < start - 1200:
+                    if int(previous["end_ms"]) < group_start - 1500 or int(previous["start_ms"]) < start - 1200:
                         break
                     group_start = int(previous["start_ms"])
                     chosen_index -= 1

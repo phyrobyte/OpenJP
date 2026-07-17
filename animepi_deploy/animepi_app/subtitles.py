@@ -323,7 +323,7 @@ def alignment_matches(cues, segments, language=""):
 
 def anchors_from_asr(cues, segments, language=""):
     return [
-        Anchor(cues[cue_index].midpoint_ms, (start + end) / 2.0, score)
+        Anchor(cues[cue_index].start_ms, start, score)
         for score, cue_index, _segment_start, _segment_end, start, end
         in alignment_matches(cues, segments, language)
     ]

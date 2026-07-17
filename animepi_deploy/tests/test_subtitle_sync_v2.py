@@ -193,6 +193,17 @@ class AlignmentV2Tests(unittest.TestCase):
 
         self.assertEqual((stabilized["start_ms"], stabilized["end_ms"]), (35_270, 37_890))
 
+    def test_vad_keeps_short_speech_groups_from_one_asr_segment_together(self):
+        segments = [{"start_ms": 25_630, "end_ms": 28_990, "text": "dialogue", "words": []}]
+        vad = [
+            {"start_ms": 25_630, "end_ms": 26_370},
+            {"start_ms": 27_490, "end_ms": 28_990},
+        ]
+
+        stabilized = _stabilize_segments_with_vad(segments, vad)[0]
+
+        self.assertEqual((stabilized["start_ms"], stabilized["end_ms"]), (25_630, 28_990))
+
     def test_interrupted_analysis_cleanup_preserves_completed_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

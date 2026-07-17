@@ -182,6 +182,11 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn("overflow: visible;", styles.split(".player-tools {", 1)[1].split("}", 1)[0])
         self.assertIn("bottom: calc(100% + 8px)", styles)
 
+        app = (web_root / "app.js").read_text(encoding="utf-8")
+        self.assertIn("RECENT_PROGRESS_CACHE_PREFIX + profileId", app)
+        self.assertIn(".slice(0, 10)", app)
+        self.assertIn("cacheRecentProgress();", app)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,7 @@ const state = {
 };
 
 const LIBRARY_SHELL_CACHE_KEY = 'animepi_library_shell_v1';
+const RECENT_PROGRESS_CACHE_PREFIX = 'animepi_recent_progress_v1:';
 const WATCH_ROOM_CACHE_KEY = 'animepi_watch_room_v1';
 
 function mediaUrl(path, version = '') {
@@ -100,11 +101,32 @@ function restoreCachedLibraryShell() {
     const cached = JSON.parse(localStorage.getItem(LIBRARY_SHELL_CACHE_KEY) || 'null');
     if (!cached?.manifest?.series || !cached?.metadata) return false;
     applyManifest(cached.manifest);
-    state.appState = { settings: {}, profiles: {}, metadata: cached.metadata };
+    const profileId = String(state.auth?.user?.profile_id || '');
+    const recent = profileId
+      ? JSON.parse(localStorage.getItem(RECENT_PROGRESS_CACHE_PREFIX + profileId) || 'null')
+      : null;
+    const cachedProfile = profileId ? { id: profileId, progress: recent?.progress || {} } : null;
+    state.appState = {
+      settings: {}, profiles: cachedProfile ? { [profileId]: cachedProfile } : {}, metadata: cached.metadata,
+    };
     return true;
   } catch (_) {
     return false;
   }
+}
+
+function cacheRecentProgress() {
+  const profileId = String(state.auth?.user?.profile_id || '');
+  if (!profileId) return;
+  const progress = Object.fromEntries(
+    Object.entries(profile().progress || {})
+      .filter(([, item]) => item && typeof item === 'object')
+      .sort((a, b) => Number(b[1].updated || 0) - Number(a[1].updated || 0))
+      .slice(0, 10),
+  );
+  try {
+    localStorage.setItem(RECENT_PROGRESS_CACHE_PREFIX + profileId, JSON.stringify({ progress }));
+  } catch (_) {}
 }
 
 function cacheLibraryShell() {
@@ -114,6 +136,7 @@ function cacheLibraryShell() {
       manifest: state.manifest, metadata: state.appState.metadata,
     }));
   } catch (_) {}
+  cacheRecentProgress();
 }
 
 function supportsDeviceCandidate(playback) {
@@ -2136,7 +2159,7 @@ async function saveProgress() {
   const delta = state.lastProgressAt ? Math.max(0, Math.min(10, Math.round((now - state.lastProgressAt) / 1000))) : 0;
   state.lastProgressAt = now;
   if (!ep || !player.duration || player.paused || player.muted || player.volume === 0 || player.readyState < 3 || document.hidden || !delta) return;
-  await post('/api/progress', {
+  const update = {
     video: ep.video,
     title: ep.title,
     episode: ep.episode,
@@ -2145,7 +2168,16 @@ async function saveProgress() {
     duration: player.duration,
     seconds_delta: delta,
     mode: currentLearningMode(),
-  }).catch(() => {});
+  };
+  try {
+    await post('/api/progress', update);
+    profile().progress = profile().progress || {};
+    profile().progress[ep.video] = {
+      title: ep.title, season: ep.season, episode: ep.episode,
+      time: player.currentTime, duration: player.duration, updated: Math.floor(now / 1000),
+    };
+    cacheRecentProgress();
+  } catch (_) {}
 }
 
 async function createAnkiCard() {
@@ -3164,13 +3196,28 @@ async function saveSettings(section) {
 async function loadManifest() {
   const manifest = await api('/api/manifest');
   applyManifest(manifest);
+  if (state.appState?.metadata) {
+    cacheLibraryShell();
+    renderHome();
+  }
 }
 
 async function loadState() {
-  [state.appState, state.config, state.learningSummary] = await Promise.all([
-    api('/api/state'), api('/api/config'), api('/api/learning/summary'),
+  const appStateRequest = api('/api/state').then(appState => {
+    state.appState = appState;
+    renderAccount();
+    if (state.manifest) {
+      cacheLibraryShell();
+      renderHome();
+    }
+    return appState;
+  });
+  const [appState, config, learningSummary] = await Promise.all([
+    appStateRequest, api('/api/config'), api('/api/learning/summary'),
   ]);
-  renderAccount();
+  state.appState = appState;
+  state.config = config;
+  state.learningSummary = learningSummary;
 }
 
 function showAuthGate(register = false) {

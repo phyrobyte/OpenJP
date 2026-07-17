@@ -25,6 +25,10 @@ const state = {
   dictionaries: [],
   storagePlan: null,
   learningSummary: null,
+  onboarding: null,
+  onboardingStep: 'learning',
+  onboardingPlayback: null,
+  onboardingAnki: null,
   series: [],
   episodes: [],
   selectedSeries: null,
@@ -77,6 +81,11 @@ const state = {
 const LIBRARY_SHELL_CACHE_KEY = 'animepi_library_shell_v1';
 const RECENT_PROGRESS_CACHE_PREFIX = 'animepi_recent_progress_v1:';
 const WATCH_ROOM_CACHE_KEY = 'animepi_watch_room_v1';
+const ONBOARDING_STEPS = ['learning', 'playback', 'subtitles', 'dictionary', 'anki', 'ready'];
+const ONBOARDING_TITLES = {
+  learning: 'Learning setup', playback: 'Playback check', subtitles: 'Subtitle setup',
+  dictionary: 'Dictionary check', anki: 'Anki connection', ready: 'Ready to watch',
+};
 
 function mediaUrl(path, version = '') {
   const url = '/media/' + path.split('/').map(encodeURIComponent).join('/');
@@ -325,6 +334,7 @@ function routePath(name) {
     return `/watch/${seriesSlug(seriesDisplayTitle(state.selectedEpisode.title))}/${epLabel(state.selectedEpisode).toLowerCase()}`;
   }
   if (name === 'learning') return '/learn/report';
+  if (name === 'onboarding') return '/onboarding';
   if (name === 'sources') {
     const section = document.querySelector('.source-tab.active')?.dataset.sourceTab || 'on-demand';
     return `/sources/${section}`;
@@ -350,6 +360,7 @@ function updateDocumentTitle(name) {
   } else if (name === 'detail' && state.selectedSeries) {
     document.title = `${seriesDisplayTitle(state.selectedSeries)} - AnimePi`;
   } else if (name === 'learning') document.title = 'Learning report - AnimePi';
+  else if (name === 'onboarding') document.title = 'Setup - AnimePi';
   else if (name === 'sources') document.title = 'Sources - AnimePi';
   else if (name === 'settings') document.title = 'Settings - AnimePi';
   else document.title = 'AnimePi';
@@ -499,6 +510,288 @@ function renderAccount() {
   const sourcesButton = document.querySelector('.nav-pill[data-route="sources"]');
   if (sourcesButton) sourcesButton.hidden = user.role !== 'admin';
   $('accountAdminControls').hidden = user.role !== 'admin';
+  const onboarding = state.onboarding || profile().onboarding || {};
+  const onboardingButton = $('startOnboardingBtn');
+  const onboardingStatus = $('accountOnboardingStatus');
+  if (onboardingButton && onboardingStatus) {
+    if (onboarding.status === 'completed') {
+      const completed = onboarding.completed_at ? new Date(onboarding.completed_at * 1000).toLocaleDateString() : '';
+      onboardingStatus.textContent = `Setup completed${completed ? ` on ${completed}` : ''}. Running it again keeps your existing data.`;
+      onboardingButton.textContent = 'Run onboarding again';
+    } else if (onboarding.status === 'in_progress') {
+      const step = ONBOARDING_TITLES[onboarding.current_step] || 'Setup';
+      onboardingStatus.textContent = `${step} is waiting. Your previous choices are saved.`;
+      onboardingButton.textContent = 'Resume onboarding';
+    } else {
+      onboardingStatus.textContent = 'Configure playback, subtitles, dictionary, and optional Anki integration.';
+      onboardingButton.textContent = 'Start onboarding';
+    }
+  }
+}
+
+function setOnboardingRecord(record) {
+  state.onboarding = record;
+  const prof = profile();
+  if (prof && Object.keys(prof).length) prof.onboarding = record;
+  renderAccount();
+}
+
+async function loadOnboarding() {
+  const result = await api('/api/onboarding');
+  setOnboardingRecord(result.onboarding);
+  return result.onboarding;
+}
+
+function setOnboardingSaveState(text, saving = false) {
+  const element = $('onboardingSaveState');
+  if (!element) return;
+  element.textContent = text;
+  element.classList.toggle('saving', saving);
+}
+
+async function persistOnboarding(path, body = {}) {
+  setOnboardingSaveState('Saving...', true);
+  try {
+    const result = await post(`/api/onboarding/${path}`, body);
+    setOnboardingRecord(result.onboarding);
+    setOnboardingSaveState('Saved automatically');
+    return result.onboarding;
+  } catch (error) {
+    setOnboardingSaveState('Save failed');
+    throw error;
+  }
+}
+
+function hydrateOnboarding() {
+  const current = settings();
+  $('onboardingGoal').value = Number(current.daily_goal_minutes || 60);
+  $('onboardingDefaultSubtitle').value = current.default_subtitle || 'ja';
+  const mode = current.learning_mode === 'study' || current.learning_mode === 'focus' ? 'study' : 'watch';
+  const modeInput = document.querySelector(`input[name="onboardingMode"][value="${mode}"]`);
+  if (modeInput) modeInput.checked = true;
+  $('onboardingSubtitleMode').value = current.subtitle_mode || 'sidecar';
+  $('onboardingSubtitleScale').value = Number(current.subtitle_scale || 1);
+  $('onboardingFurigana').checked = current.furigana !== false;
+  $('onboardingWordLookup').checked = current.word_lookup !== false;
+  renderOnboardingDictionaryStatus();
+  renderOnboardingSummary();
+}
+
+function renderOnboardingDictionaryStatus() {
+  const target = $('onboardingDictionaryStatus');
+  if (!target) return;
+  const active = settings().dictionary_sources || ['local'];
+  const names = state.dictionaries.filter(item => active.includes(item.id)).map(item => item.name);
+  target.className = `onboarding-check ${names.length ? 'ok' : 'bad'}`;
+  target.innerHTML = names.length
+    ? `<strong>${names.length} ${names.length === 1 ? 'dictionary' : 'dictionaries'} enabled</strong><span>${escapeHtml(names.join(', '))}</span>`
+    : '<strong>No dictionary enabled</strong><span>Enable a dictionary in Japanese settings or skip this check.</span>';
+}
+
+function renderOnboardingSummary() {
+  const target = $('onboardingSummary');
+  if (!target) return;
+  const current = settings();
+  const mode = current.learning_mode === 'study' || current.learning_mode === 'focus' ? 'Study' : 'Watch';
+  const subtitle = { ja: 'Japanese first', en: 'English first', any: 'Any available' }[current.default_subtitle] || 'Japanese first';
+  const location = { sidecar: 'Transcript', overlay: 'Video overlay', both: 'Overlay and transcript' }[current.subtitle_mode] || 'Transcript';
+  const dictionaryCount = (current.dictionary_sources || ['local']).length;
+  const ankiReady = Boolean(state.onboardingAnki?.ready);
+  target.innerHTML = [
+    ['Daily goal', `${Number(current.daily_goal_minutes || 60)} minutes`],
+    ['Playback mode', mode],
+    ['Subtitles', `${subtitle} · ${location}`],
+    ['Dictionary', `${dictionaryCount} enabled`],
+    ['Popup lookup', current.word_lookup === false ? 'Off' : 'On'],
+    ['Anki', ankiReady ? 'Connected' : 'Skipped or not connected'],
+  ].map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+}
+
+function renderOnboarding() {
+  if (!$('onboardingView')) return;
+  const record = state.onboarding || profile().onboarding || { completed_steps: [], skipped_steps: [] };
+  const step = ONBOARDING_STEPS.includes(state.onboardingStep) ? state.onboardingStep : record.current_step || 'learning';
+  state.onboardingStep = step;
+  const index = ONBOARDING_STEPS.indexOf(step);
+  const completed = new Set(record.completed_steps || []);
+  const skipped = new Set(record.skipped_steps || []);
+  document.querySelectorAll('[data-onboarding-step]').forEach(button => {
+    const name = button.dataset.onboardingStep;
+    button.classList.toggle('active', name === step);
+    button.classList.toggle('complete', completed.has(name));
+    button.classList.toggle('skipped', skipped.has(name));
+    button.setAttribute('aria-current', name === step ? 'step' : 'false');
+  });
+  document.querySelectorAll('[data-onboarding-page]').forEach(page => { page.hidden = page.dataset.onboardingPage !== step; });
+  $('onboardingProgressLabel').textContent = `Step ${index + 1} of ${ONBOARDING_STEPS.length}`;
+  $('onboardingTitle').textContent = ONBOARDING_TITLES[step];
+  $('onboardingBackBtn').disabled = index === 0;
+  $('onboardingSkipBtn').hidden = !['playback', 'dictionary', 'anki'].includes(step);
+  $('onboardingContinueBtn').textContent = step === 'ready' ? 'Finish setup' : 'Continue';
+  if (step === 'dictionary') renderOnboardingDictionaryStatus();
+  if (step === 'ready') renderOnboardingSummary();
+}
+
+function updateLocalSettings(payload) {
+  const prof = profile();
+  prof.settings = prof.settings || {};
+  Object.entries(payload).forEach(([key, value]) => {
+    if (key === 'learning_flags') {
+      prof.learning_flags = Object.assign({}, prof.learning_flags || {}, value);
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      prof.settings[key] = Object.assign({}, prof.settings[key] || {}, value);
+    } else {
+      prof.settings[key] = value;
+    }
+  });
+}
+
+async function saveOnboardingSettings(payload) {
+  await post('/api/settings', payload);
+  updateLocalSettings(payload);
+}
+
+async function startOnboarding() {
+  const status = state.onboarding?.status || profile().onboarding?.status;
+  const record = await persistOnboarding('start', { restart: status === 'completed' });
+  state.onboardingStep = record.current_step || 'learning';
+  if ($('onboardingPromptDialog').open) $('onboardingPromptDialog').close();
+  hydrateOnboarding();
+  renderOnboarding();
+  route('onboarding');
+}
+
+async function dismissOnboarding() {
+  await persistOnboarding('dismiss');
+  if ($('onboardingPromptDialog').open) $('onboardingPromptDialog').close();
+}
+
+function maybePromptOnboarding() {
+  const record = state.onboarding || profile().onboarding;
+  const dialog = $('onboardingPromptDialog');
+  if (record?.status === 'pending' && dialog && !dialog.open && !window.location.pathname.startsWith('/onboarding')) {
+    dialog.showModal();
+  }
+}
+
+async function goToOnboardingStep(step, persist = true) {
+  if (!ONBOARDING_STEPS.includes(step)) return;
+  state.onboardingStep = step;
+  if (persist) await persistOnboarding('progress', { current_step: step });
+  renderOnboarding();
+  if (step === 'anki') checkOnboardingAnki().catch(error => showToast(error.message));
+}
+
+async function runOnboardingPlaybackCheck() {
+  const target = $('onboardingPlaybackStatus');
+  const button = $('testOnboardingPlaybackBtn');
+  const progress = profile().progress || {};
+  const recentVideo = Object.entries(progress).sort((a, b) => Number(b[1].updated || 0) - Number(a[1].updated || 0))[0]?.[0];
+  const episode = state.episodes.find(item => item.video === recentVideo) || state.episodes[0];
+  if (!episode) {
+    state.onboardingPlayback = { checked: true, ok: false, reason: 'empty-library' };
+    target.className = 'onboarding-check warn';
+    target.innerHTML = `<strong>No local episode available</strong><span>${state.auth?.user?.role === 'admin' ? 'Add an episode from Sources, then run this check again.' : 'An administrator needs to add an episode. You can continue for now.'}</span>`;
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Checking...';
+  target.className = 'onboarding-check';
+  target.innerHTML = `<strong>Checking ${escapeHtml(seriesDisplayTitle(episode.title))} ${escapeHtml(epLabel(episode))}</strong><span>Inspecting the selected media and this browser.</span>`;
+  try {
+    const result = await api(`/api/media/status?video=${encodeURIComponent(episode.video)}`);
+    const ready = Boolean(result.browser_video || result.candidate_video || result.direct_play?.ready);
+    const codec = result.playback?.video_codec || result.candidate_playback?.video_codec || 'unknown codec';
+    const mode = result.browser_video ? 'Direct browser playback' : result.direct_play?.ready ? 'Managed direct stream' : result.candidate_video ? 'Device-specific playback' : 'Rendition required';
+    state.onboardingPlayback = { checked: true, ok: ready, video: episode.video, mode };
+    target.className = `onboarding-check ${ready ? 'ok' : 'warn'}`;
+    target.innerHTML = `<strong>${escapeHtml(mode)}</strong><span>${escapeHtml(epLabel(episode))} · ${escapeHtml(codec)}${ready ? ' · ready' : ' · AnimePi will prepare a rendition when opened'}</span>`;
+  } catch (error) {
+    state.onboardingPlayback = { checked: true, ok: false, reason: error.message };
+    target.className = 'onboarding-check bad';
+    target.innerHTML = `<strong>Playback check failed</strong><span>${escapeHtml(error.message)}</span>`;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Run playback check';
+  }
+}
+
+async function runOnboardingDictionaryCheck() {
+  const query = $('onboardingDictionaryQuery').value.trim() || '見る';
+  const resultTarget = $('onboardingDictionaryResult');
+  const result = await api(`/api/jp/lookup?q=${encodeURIComponent(query)}`);
+  const entry = result.entries?.[0];
+  if (!entry) {
+    resultTarget.dataset.ok = 'false';
+    resultTarget.innerHTML = `<strong>No result for ${escapeHtml(query)}</strong><span>${escapeHtml((result.errors || []).join(' · ') || 'Try another Japanese word or continue for now.')}</span>`;
+    return;
+  }
+  const expression = entry.kanji?.[0] || entry.kana?.[0] || query;
+  const reading = entry.kana?.[0] || '';
+  const gloss = entry.senses?.[0]?.gloss?.slice(0, 3).join('; ') || entry.glossary?.slice?.(0, 3).join('; ') || 'Dictionary result found';
+  resultTarget.dataset.ok = 'true';
+  resultTarget.innerHTML = `<strong>${escapeHtml(expression)} ${reading && reading !== expression ? `<span>${escapeHtml(reading)}</span>` : ''}</strong><span>${escapeHtml(gloss)}</span>`;
+}
+
+async function checkOnboardingAnki() {
+  const target = $('onboardingAnkiStatus');
+  target.className = 'onboarding-check';
+  target.innerHTML = '<strong>Checking bridge</strong><span>Looking for a paired Anki Desktop add-on.</span>';
+  const status = await api('/api/anki-bridge/status');
+  const devices = (status.devices || []).filter(item => !item.revoked);
+  const capabilities = Object.values(status.capabilities || {});
+  const schemaReady = capabilities.some(item => item.managed_schema_valid);
+  state.onboardingAnki = { ready: devices.length > 0 && schemaReady, devices: devices.length, schemaReady };
+  target.className = `onboarding-check ${state.onboardingAnki.ready ? 'ok' : devices.length ? 'warn' : 'warn'}`;
+  target.innerHTML = state.onboardingAnki.ready
+    ? `<strong>Anki is ready</strong><span>${devices.length} paired desktop${devices.length === 1 ? '' : 's'} · managed note schema verified</span>`
+    : devices.length
+      ? '<strong>Desktop paired; schema not ready</strong><span>Open Anki and refresh the AnimePi add-on capabilities.</span>'
+      : '<strong>Anki is not connected</strong><span>You may pair now or skip Anki without blocking setup.</span>';
+  renderOnboardingSummary();
+}
+
+async function pairOnboardingAnki() {
+  const result = await post('/api/anki-bridge/pairing-code', { base_url: location.origin });
+  $('onboardingPairingCode').innerHTML = `<div class="pairing-code"><span>Pairing code</span><strong>${escapeHtml(result.code)}</strong><small>Expires in 10 minutes</small></div>`;
+}
+
+async function advanceOnboarding(forceSkip = false) {
+  const step = state.onboardingStep;
+  const index = ONBOARDING_STEPS.indexOf(step);
+  if (step === 'ready') {
+    await persistOnboarding('complete');
+    showToast('AnimePi setup complete.');
+    route('library');
+    return;
+  }
+  let skipped = forceSkip;
+  if (!forceSkip && step === 'learning') {
+    const goal = Math.max(5, Math.min(480, Number($('onboardingGoal').value || 60)));
+    const mode = document.querySelector('input[name="onboardingMode"]:checked')?.value || 'watch';
+    await saveOnboardingSettings({ daily_goal_minutes: goal, default_subtitle: $('onboardingDefaultSubtitle').value, learning_mode: mode });
+  } else if (!forceSkip && step === 'subtitles') {
+    await saveOnboardingSettings({
+      subtitle_mode: $('onboardingSubtitleMode').value,
+      subtitle_scale: Math.max(.7, Math.min(1.8, Number($('onboardingSubtitleScale').value || 1))),
+      furigana: $('onboardingFurigana').checked,
+      word_lookup: $('onboardingWordLookup').checked,
+    });
+  } else if (!forceSkip && step === 'playback') {
+    skipped = !state.onboardingPlayback?.ok;
+  } else if (!forceSkip && step === 'dictionary') {
+    skipped = $('onboardingDictionaryResult').dataset.ok !== 'true';
+  } else if (!forceSkip && step === 'anki') {
+    skipped = !state.onboardingAnki?.ready;
+    if (!skipped) await saveOnboardingSettings({ learning_flags: { anki_outbox: true } });
+  }
+  const next = ONBOARDING_STEPS[index + 1];
+  const record = await persistOnboarding('progress', {
+    step, completed: !skipped, skipped, current_step: next,
+  });
+  state.onboardingStep = record.current_step;
+  renderOnboarding();
+  if (next === 'anki') checkOnboardingAnki().catch(error => showToast(error.message));
 }
 
 function renderAvatar(image, fallback, url) {
@@ -3205,6 +3498,7 @@ async function loadManifest() {
 async function loadState() {
   const appStateRequest = api('/api/state').then(appState => {
     state.appState = appState;
+    state.onboarding = profile().onboarding || null;
     renderAccount();
     if (state.manifest) {
       cacheLibraryShell();
@@ -3315,6 +3609,7 @@ async function bootAuthenticated() {
   await loadDictionaries();
   renderAll();
   await applyLocationRoute({ replace: true });
+  maybePromptOnboarding();
   await restoreWatchRoom();
 }
 
@@ -3371,6 +3666,14 @@ async function applyLocationRoute({ replace = false } = {}) {
     route('learning', { historyMode: mode });
     return;
   }
+  if (parts[0] === 'onboarding') {
+    if (!state.onboarding) await loadOnboarding();
+    state.onboardingStep = state.onboarding?.current_step || 'learning';
+    hydrateOnboarding();
+    renderOnboarding();
+    route('onboarding', { historyMode: mode });
+    return;
+  }
   if (parts[0] === 'settings') {
     showSettingsSection(parts[1] || 'accounts', false);
     route('settings', { historyMode: mode });
@@ -3419,6 +3722,7 @@ function renderAll() {
   renderHome();
   if (state.auth?.user?.role === 'admin' && $('sourcesView').classList.contains('active')) renderSources();
   renderLearning();
+  renderOnboarding();
   renderWatchRoom();
   hydrateSettings();
   if (state.selectedSeries) {
@@ -3457,6 +3761,23 @@ function wireEvents() {
     showToast('Refreshed.');
   });
   $('accountBtn').onclick = () => route('settings');
+  $('startOnboardingBtn').onclick = () => startOnboarding().catch(error => showToast(error.message));
+  $('beginOnboardingBtn').onclick = () => startOnboarding().catch(error => showToast(error.message));
+  $('laterOnboardingBtn').onclick = () => dismissOnboarding().catch(error => showToast(error.message));
+  $('exitOnboardingBtn').onclick = () => { showSettingsSection('accounts', false); route('settings'); };
+  $('onboardingBackBtn').onclick = () => {
+    const index = ONBOARDING_STEPS.indexOf(state.onboardingStep);
+    if (index > 0) goToOnboardingStep(ONBOARDING_STEPS[index - 1]).catch(error => showToast(error.message));
+  };
+  $('onboardingSkipBtn').onclick = () => advanceOnboarding(true).catch(error => showToast(error.message));
+  $('onboardingContinueBtn').onclick = () => advanceOnboarding(false).catch(error => showToast(error.message));
+  document.querySelectorAll('[data-onboarding-step]').forEach(button => {
+    button.onclick = () => goToOnboardingStep(button.dataset.onboardingStep).catch(error => showToast(error.message));
+  });
+  $('testOnboardingPlaybackBtn').onclick = () => runOnboardingPlaybackCheck().catch(error => showToast(error.message));
+  $('testOnboardingDictionaryBtn').onclick = () => runOnboardingDictionaryCheck().catch(error => showToast(error.message));
+  $('pairOnboardingAnkiBtn').onclick = () => pairOnboardingAnki().catch(error => showToast(error.message));
+  $('refreshOnboardingAnkiBtn').onclick = () => checkOnboardingAnki().catch(error => showToast(error.message));
   $('watchTogetherBtn').onclick = openWatchTogether;
   $('openWatchRoomBtn').onclick = openWatchTogether;
   $('closeWatchTogetherBtn').onclick = () => $('watchTogetherDialog').close();

@@ -47,11 +47,11 @@ class SocialApiTests(unittest.TestCase):
         self.thread.join(timeout=2)
         self.temp.cleanup()
 
-    def login(self, username):
+    def login(self, username, password="test-password"):
         session = requests.Session()
         response = session.post(
             self.url + "/api/auth/login",
-            json={"username": username, "password": "test-password"}, timeout=3,
+            json={"username": username, "password": password}, timeout=3,
         )
         self.assertEqual(response.status_code, 200, response.text)
         return session
@@ -115,6 +115,30 @@ class SocialApiTests(unittest.TestCase):
         self.assertEqual(response.headers.get("Content-Encoding"), "gzip")
         self.assertIn("profile-host", response.json()["profiles"])
 
+    def test_onboarding_lifecycle_is_resumable_and_profile_scoped(self):
+        initial = self.host.get(self.url + "/api/onboarding", timeout=3).json()
+        self.assertEqual(initial["onboarding"]["status"], "available")
+
+        started = self.host.post(self.url + "/api/onboarding/start", json={}, timeout=3).json()
+        self.assertEqual(started["onboarding"]["status"], "in_progress")
+        progressed = self.host.post(self.url + "/api/onboarding/progress", json={
+            "step": "learning", "completed": True, "current_step": "playback",
+        }, timeout=3).json()
+        self.assertEqual(progressed["onboarding"]["current_step"], "playback")
+        self.assertEqual(progressed["onboarding"]["completed_steps"], ["learning"])
+
+        guest = self.guest.get(self.url + "/api/onboarding", timeout=3).json()
+        self.assertEqual(guest["onboarding"]["status"], "available")
+        completed = self.host.post(self.url + "/api/onboarding/complete", json={}, timeout=3).json()
+        self.assertEqual(completed["onboarding"]["status"], "completed")
+        self.assertTrue(completed["onboarding"]["completed_at"])
+
+        restarted = self.host.post(
+            self.url + "/api/onboarding/start", json={"restart": True}, timeout=3,
+        ).json()
+        self.assertEqual(restarted["onboarding"]["current_step"], "learning")
+        self.assertEqual(restarted["onboarding"]["completed_steps"], [])
+
     def test_admin_can_create_account_and_validation_error_is_returned(self):
         invalid = self.host.post(
             self.url + "/api/accounts",
@@ -131,6 +155,9 @@ class SocialApiTests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 200, created.text)
         self.assertEqual(created.json()["user"]["username"], "new-user")
+        new_user = self.login("new-user", "long-enough")
+        onboarding = new_user.get(self.url + "/api/onboarding", timeout=3).json()["onboarding"]
+        self.assertEqual(onboarding["status"], "pending")
 
         denied = self.guest.post(
             self.url + "/api/accounts",

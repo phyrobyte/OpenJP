@@ -15,7 +15,7 @@ class SourceQueueTests(unittest.TestCase):
     def test_app_routes_are_explicit_and_do_not_shadow_api_or_media(self):
         for path in (
             "/library", "/watch/attack-on-titan", "/watch/attack-on-titan/s01e01",
-            "/learn/report", "/sources/queue", "/settings/player",
+            "/learn/report", "/sources/queue", "/settings/player", "/onboarding",
         ):
             self.assertTrue(animepi_web.is_app_route(path), path)
         for path in ("/api/state", "/media/episode.mp4", "/static/app.js", "/watching"):

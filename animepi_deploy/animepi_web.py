@@ -171,7 +171,40 @@ def ensure_learning_profile(prof):
     return learning.ensure_profile(prof)
 
 
-def new_profile(pid, name):
+ONBOARDING_STEPS = ("learning", "playback", "subtitles", "dictionary", "anki", "ready")
+
+
+def default_onboarding(status="available"):
+    return {
+        "version": 1,
+        "status": status,
+        "current_step": "learning",
+        "completed_steps": [],
+        "skipped_steps": [],
+        "started_at": None,
+        "updated_at": None,
+        "completed_at": None,
+    }
+
+
+def ensure_onboarding_profile(prof):
+    record = prof.setdefault("onboarding", default_onboarding())
+    record.setdefault("version", 1)
+    record.setdefault("status", "available")
+    record.setdefault("current_step", "learning")
+    record.setdefault("completed_steps", [])
+    record.setdefault("skipped_steps", [])
+    record.setdefault("started_at", None)
+    record.setdefault("updated_at", None)
+    record.setdefault("completed_at", None)
+    if record["current_step"] not in ONBOARDING_STEPS:
+        record["current_step"] = "learning"
+    record["completed_steps"] = [step for step in record["completed_steps"] if step in ONBOARDING_STEPS]
+    record["skipped_steps"] = [step for step in record["skipped_steps"] if step in ONBOARDING_STEPS]
+    return record
+
+
+def new_profile(pid, name, onboarding_status="available"):
     return {
         "id": pid,
         "name": name,
@@ -185,6 +218,7 @@ def new_profile(pid, name):
         "immersion_days": {},
         "immersion_modes": {},
         "settings": {},
+        "onboarding": default_onboarding(onboarding_status),
     }
 
 
@@ -530,6 +564,7 @@ def load_state(cfg):
         account.setdefault("role", "learner")
     for prof in data["profiles"].values():
         ensure_learning_profile(prof)
+        ensure_onboarding_profile(prof)
     now = int(time.time())
     data["auth_sessions"] = {
         key: value for key, value in data["auth_sessions"].items()
@@ -546,7 +581,9 @@ def save_state(cfg, data):
 def profile_for(data, pid):
     if pid not in data["profiles"]:
         data["profiles"][pid] = new_profile(pid, pid)
-    return ensure_learning_profile(data["profiles"][pid])
+    prof = ensure_learning_profile(data["profiles"][pid])
+    ensure_onboarding_profile(prof)
+    return prof
 
 
 def safe_join(base, requested):
@@ -560,7 +597,7 @@ def safe_join(base, requested):
 
 
 def is_app_route(path):
-    if path in ("/library", "/watch", "/learn", "/sources", "/settings"):
+    if path in ("/library", "/watch", "/learn", "/sources", "/settings", "/onboarding"):
         return True
     return any(path.startswith(prefix) for prefix in (
         "/watch/", "/learn/", "/sources/", "/settings/",
@@ -1701,6 +1738,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/state":
                 app_state = load_state(self.cfg)
                 self.send_json(public_state(app_state, self.profile_id(app_state)))
+            elif path == "/api/onboarding":
+                app_state = load_state(self.cfg)
+                prof = profile_for(app_state, self.profile_id(app_state))
+                self.send_json({"onboarding": ensure_onboarding_profile(prof), "steps": list(ONBOARDING_STEPS)})
             elif path == "/api/system":
                 self.send_json(system_telemetry(self.cfg))
             elif path == "/api/learning/summary":
@@ -1866,6 +1907,8 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 self.update_settings()
+            elif path.startswith("/api/onboarding/"):
+                self.update_onboarding(path.rsplit("/", 1)[-1])
             elif path == "/api/media/direct":
                 body = self.read_json_body()
                 self.send_json(request_direct_stream(self.cfg, body.get("video", "")), status=202)
@@ -2114,9 +2157,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             first = not app_state["accounts"]
             pid = "default" if first else f"user-{username}-{uuid.uuid4().hex[:4]}"
             if not first:
-                app_state["profiles"][pid] = new_profile(pid, display_name)
+                app_state["profiles"][pid] = new_profile(pid, display_name, "pending")
             else:
                 app_state["profiles"][pid]["name"] = display_name
+                app_state["profiles"][pid]["onboarding"] = default_onboarding("pending")
             account = {
                 "id": username, "username": username, "display_name": display_name,
                 "profile_id": pid, "created": int(time.time()),
@@ -2175,6 +2219,59 @@ class AnimePiHandler(BaseHTTPRequestHandler):
     def session_cookie(self, token, max_age=SESSION_TTL):
         secure = self.headers.get("X-Forwarded-Proto", "").lower() == "https"
         return f"{SESSION_COOKIE}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax" + ("; Secure" if secure else "")
+
+    def update_onboarding(self, action):
+        if action not in ("start", "progress", "complete", "dismiss"):
+            raise ValueError("Unknown onboarding operation.")
+        body = self.read_json_body()
+        now = int(time.time())
+        with STATE_LOCK:
+            app_state = load_state(self.cfg)
+            prof = profile_for(app_state, self.profile_id(app_state))
+            record = ensure_onboarding_profile(prof)
+            if action == "start":
+                restart = bool(body.get("restart"))
+                if restart or record.get("status") != "in_progress":
+                    record = default_onboarding("in_progress")
+                    record["started_at"] = now
+                    prof["onboarding"] = record
+                record["status"] = "in_progress"
+                record["updated_at"] = now
+            elif action == "progress":
+                step = str(body.get("step") or "")
+                current_step = str(body.get("current_step") or step or record.get("current_step"))
+                if step and step not in ONBOARDING_STEPS:
+                    raise ValueError("Unknown onboarding step.")
+                if current_step not in ONBOARDING_STEPS:
+                    raise ValueError("Unknown current onboarding step.")
+                completed = set(record.get("completed_steps", []))
+                skipped = set(record.get("skipped_steps", []))
+                if step and body.get("completed"):
+                    completed.add(step)
+                    skipped.discard(step)
+                if step and body.get("skipped"):
+                    skipped.add(step)
+                    completed.discard(step)
+                record["completed_steps"] = [item for item in ONBOARDING_STEPS if item in completed]
+                record["skipped_steps"] = [item for item in ONBOARDING_STEPS if item in skipped]
+                record["current_step"] = current_step
+                record["status"] = "in_progress"
+                record["started_at"] = record.get("started_at") or now
+                record["updated_at"] = now
+            elif action == "complete":
+                completed = set(record.get("completed_steps", []))
+                completed.add("ready")
+                record["completed_steps"] = [item for item in ONBOARDING_STEPS if item in completed]
+                record["current_step"] = "ready"
+                record["status"] = "completed"
+                record["started_at"] = record.get("started_at") or now
+                record["updated_at"] = now
+                record["completed_at"] = now
+            else:
+                record["status"] = "dismissed"
+                record["updated_at"] = now
+            save_state(self.cfg, app_state)
+        self.send_json({"ok": True, "onboarding": record, "steps": list(ONBOARDING_STEPS)})
 
     def update_settings(self):
         body = self.read_json_body()

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260717-recent-cache-1">
+  <link rel="stylesheet" href="/static/styles.css?v=20260717-onboarding-2">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -320,6 +320,82 @@
         </div>
       </section>
 
+      <section id="onboardingView" class="view">
+        <div class="onboarding-shell">
+          <aside class="onboarding-rail" aria-label="Onboarding steps">
+            <div class="onboarding-rail-head"><span class="brand-mark">AnimePi</span><strong>Setup</strong></div>
+            <nav class="onboarding-step-list">
+              <button data-onboarding-step="learning" aria-label="Learning"><span>1</span><strong>Learning</strong></button>
+              <button data-onboarding-step="playback" aria-label="Playback"><span>2</span><strong>Playback</strong></button>
+              <button data-onboarding-step="subtitles" aria-label="Subtitles"><span>3</span><strong>Subtitles</strong></button>
+              <button data-onboarding-step="dictionary" aria-label="Dictionary"><span>4</span><strong>Dictionary</strong></button>
+              <button data-onboarding-step="anki" aria-label="Anki"><span>5</span><strong>Anki</strong></button>
+              <button data-onboarding-step="ready" aria-label="Ready"><span>6</span><strong>Ready</strong></button>
+            </nav>
+            <button class="text-btn onboarding-exit" id="exitOnboardingBtn" type="button">Exit setup</button>
+          </aside>
+
+          <section class="panel onboarding-workspace">
+            <header class="onboarding-header">
+              <div><span class="fineprint" id="onboardingProgressLabel">Step 1 of 6</span><h1 id="onboardingTitle">Learning setup</h1></div>
+              <span class="onboarding-save-state" id="onboardingSaveState">Saved automatically</span>
+            </header>
+
+            <div class="onboarding-body">
+              <section class="onboarding-page" data-onboarding-page="learning">
+                <p class="onboarding-lead">Choose defaults that affect the player and your daily dashboard.</p>
+                <div class="form-grid onboarding-form">
+                  <label>Daily immersion goal<input id="onboardingGoal" type="number" min="5" max="480" step="5"><span class="field-hint">Active listening minutes per day</span></label>
+                  <label>Primary subtitles<select id="onboardingDefaultSubtitle"><option value="ja">Japanese first</option><option value="en">English first</option><option value="any">Any available track</option></select></label>
+                </div>
+                <fieldset class="onboarding-fieldset"><legend>Default playback mode</legend><div class="onboarding-choice" role="radiogroup" aria-label="Default playback mode"><label><input type="radio" name="onboardingMode" value="watch"><span><strong>Watch</strong><small>Continuous playback</small></span></label><label><input type="radio" name="onboardingMode" value="study"><span><strong>Study</strong><small>Cue-by-cue controls</small></span></label></div></fieldset>
+              </section>
+
+              <section class="onboarding-page" data-onboarding-page="playback" hidden>
+                <p class="onboarding-lead">Check this browser against a real episode without changing the source file.</p>
+                <div class="onboarding-check" id="onboardingPlaybackStatus"><strong>Not checked</strong><span>AnimePi will use the first available local episode.</span></div>
+                <button class="text-btn primary" id="testOnboardingPlaybackBtn" type="button">Run playback check</button>
+              </section>
+
+              <section class="onboarding-page" data-onboarding-page="subtitles" hidden>
+                <p class="onboarding-lead">Set how Japanese and secondary subtitles appear during playback.</p>
+                <div class="form-grid onboarding-form">
+                  <label>Subtitle location<select id="onboardingSubtitleMode"><option value="sidecar">Transcript beside player</option><option value="overlay">Overlay on video</option><option value="both">Overlay and transcript</option></select></label>
+                  <label>Subtitle scale<input id="onboardingSubtitleScale" type="number" min="0.7" max="1.8" step="0.05"></label>
+                  <label class="checkline"><input id="onboardingFurigana" type="checkbox"> Show furigana over kanji</label>
+                  <label class="checkline"><input id="onboardingWordLookup" type="checkbox"> Enable popup dictionary</label>
+                </div>
+                <div class="onboarding-subtitle-preview"><span>00:14</span><strong><ruby>字幕<rt>じまく</rt></ruby>で日本語を勉強します。</strong><small>Subtitle preview</small></div>
+              </section>
+
+              <section class="onboarding-page" data-onboarding-page="dictionary" hidden>
+                <p class="onboarding-lead">Verify that Japanese lookups return usable results.</p>
+                <div class="onboarding-check" id="onboardingDictionaryStatus"><strong>Checking dictionaries</strong><span></span></div>
+                <div class="onboarding-inline-form"><input class="filter" id="onboardingDictionaryQuery" value="見る" aria-label="Dictionary test word"><button class="text-btn primary" id="testOnboardingDictionaryBtn" type="button">Test lookup</button></div>
+                <div class="onboarding-result" id="onboardingDictionaryResult"></div>
+              </section>
+
+              <section class="onboarding-page" data-onboarding-page="anki" hidden>
+                <p class="onboarding-lead">Anki is optional. Pair the desktop add-on when you want mined cards exported.</p>
+                <div class="onboarding-check" id="onboardingAnkiStatus"><strong>Checking bridge</strong><span></span></div>
+                <div class="button-row"><button class="text-btn primary" id="pairOnboardingAnkiBtn" type="button">Create pairing code</button><button class="text-btn" id="refreshOnboardingAnkiBtn" type="button">Check again</button></div>
+                <div id="onboardingPairingCode"></div>
+              </section>
+
+              <section class="onboarding-page" data-onboarding-page="ready" hidden>
+                <p class="onboarding-lead">AnimePi is ready with the settings below.</p>
+                <div class="onboarding-summary" id="onboardingSummary"></div>
+              </section>
+            </div>
+
+            <footer class="onboarding-footer">
+              <button class="text-btn" id="onboardingBackBtn" type="button">Back</button>
+              <div class="button-row"><button class="text-btn" id="onboardingSkipBtn" type="button">Skip for now</button><button class="text-btn primary" id="onboardingContinueBtn" type="button">Continue</button></div>
+            </footer>
+          </section>
+        </div>
+      </section>
+
       <section id="settingsView" class="view">
         <div class="settings-shell">
           <aside class="settings-nav">
@@ -341,6 +417,10 @@
                 <div class="profile-picture-preview"><img id="profileAvatarPreview" alt="" hidden><span id="profileAvatarInitial">A</span></div>
                 <div><h2 class="subhead">Profile picture</h2><p class="fineprint">Shown to people in your watch rooms.</p><div class="button-row"><label class="text-btn avatar-file-button">Choose image<input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="text-btn primary" id="uploadAvatarBtn" type="button">Upload</button><button class="text-btn" id="removeAvatarBtn" type="button">Remove</button></div></div>
               </div>
+              <section class="account-onboarding">
+                <div><h2 class="subhead">AnimePi setup</h2><p class="fineprint" id="accountOnboardingStatus">Configure playback, subtitles, dictionary, and Anki.</p></div>
+                <button class="text-btn primary" id="startOnboardingBtn" type="button">Start onboarding</button>
+              </section>
               <div id="accountAdminControls">
                 <h2 class="subhead">Create a local account</h2>
                 <p class="fineprint">No email or verification. Each account gets private progress, vocabulary, cards, subtitle offsets, and preferences.</p>
@@ -507,6 +587,11 @@
       </section>
     </main>
 
+    <dialog id="onboardingPromptDialog" class="learning-dialog onboarding-prompt">
+      <div class="learning-dialog-head"><div><h2>Set up AnimePi</h2><p class="fineprint">Choose your learning, playback, subtitle, dictionary, and optional Anki defaults.</p></div></div>
+      <div class="button-row"><button class="text-btn primary" id="beginOnboardingBtn" type="button">Start setup</button><button class="text-btn" id="laterOnboardingBtn" type="button">Later</button></div>
+    </dialog>
+
     <dialog id="primerDialog" class="learning-dialog">
       <div class="learning-dialog-head"><h2 id="primerTitle">Before this episode</h2><button class="dict-close" id="closePrimerBtn" aria-label="Close">Close</button></div>
       <div id="primerItems" class="learning-cards"></div>
@@ -582,6 +667,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260717-recent-cache-1"></script>
+  <script type="module" src="/static/app.js?v=20260717-onboarding-2"></script>
 </body>
 </html>

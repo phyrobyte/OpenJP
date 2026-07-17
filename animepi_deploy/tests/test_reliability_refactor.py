@@ -175,6 +175,9 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn('class="panel study-controls player-tools"', index)
         self.assertIn('class="learning-dialog sync-dialog"', index)
         self.assertIn('class="episode-menu-popover"', index)
+        self.assertIn('id="onboardingView"', index)
+        self.assertIn('id="startOnboardingBtn"', index)
+        self.assertEqual(index.count('data-onboarding-step="'), 6)
         learning_view = index.split('<section id="learningView"', 1)[1].split('<section id="settingsView"', 1)[0]
         self.assertEqual(learning_view.count('class="panel page-panel'), 4)
         self.assertNotIn('class="learning-band', learning_view)
@@ -186,6 +189,8 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn("RECENT_PROGRESS_CACHE_PREFIX + profileId", app)
         self.assertIn(".slice(0, 10)", app)
         self.assertIn("cacheRecentProgress();", app)
+        self.assertIn("async function advanceOnboarding", app)
+        self.assertIn("/api/onboarding/", app)
 
 
 if __name__ == "__main__":

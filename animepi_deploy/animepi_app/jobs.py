@@ -66,6 +66,22 @@ class JobRepository:
             row = conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
         return self._public(row)
 
+    def recover_interrupted(self, kinds):
+        """Requeue jobs owned by a restarted singleton worker class."""
+        kinds = tuple(kinds or ())
+        if not kinds:
+            return 0
+        now = int(time.time())
+        marks = ",".join("?" for _ in kinds)
+        with self.database.transaction(immediate=True) as conn:
+            cursor = conn.execute(
+                f"""UPDATE jobs SET status='queued',worker_id=NULL,lease_expires=NULL,
+                       message='Resuming after worker restart',updated_at=?
+                    WHERE status='running' AND kind IN ({marks})""",
+                (now, *kinds),
+            )
+        return cursor.rowcount
+
     def update(self, job_id, progress=None, message=None, lease_seconds=300):
         now = int(time.time())
         values = {"updated_at": now, "lease_expires": now + lease_seconds}
@@ -99,4 +115,3 @@ class JobRepository:
         value = dict(row)
         value["payload"] = json.loads(value.get("payload") or "{}")
         return value
-

@@ -50,6 +50,18 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(reclaimed["id"], first["id"])
             self.assertEqual(jobs.complete(first["id"])["status"], "completed")
 
+    def test_worker_startup_recovers_only_its_running_job_kinds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = JobRepository(Database(Path(tmp) / "animepi.db"))
+            subtitle = jobs.enqueue("subtitle-sync")
+            media = jobs.enqueue("media-rendition")
+            jobs.claim("subtitle-worker", ("subtitle-sync",), lease_seconds=3600)
+            jobs.claim("media-worker", ("media-rendition",), lease_seconds=3600)
+
+            self.assertEqual(jobs.recover_interrupted(("subtitle-sync",)), 1)
+            self.assertEqual(jobs.get(subtitle["id"])["status"], "queued")
+            self.assertEqual(jobs.get(media["id"])["status"], "running")
+
 
 class MediaPolicyTests(unittest.TestCase):
     def test_media_policy_prefers_direct_then_remux_then_transcode(self):

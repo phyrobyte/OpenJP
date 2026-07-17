@@ -184,6 +184,7 @@ def main():
     media = MediaRepository(db, cfg["library_dir"], (cfg.get("media") or {}).get("rendition_cache_dir"))
     worker_id = f"{os.uname().nodename}-{uuid.uuid4().hex[:8]}"
     kinds = tuple(value.strip() for value in args.kinds.split(",") if value.strip())
+    jobs.recover_interrupted(kinds)
     while True:
         job = jobs.claim(worker_id, kinds=kinds, lease_seconds=12 * 3600)
         if job:

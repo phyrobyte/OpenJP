@@ -702,7 +702,13 @@ class SubtitleRepository:
         return value
 
     def claim(self, sync_id):
-        self.update_stage(sync_id, "preflight", 0.01)
+        now = int(time.time())
+        with self.database.transaction(immediate=True) as conn:
+            conn.execute(
+                """UPDATE subtitle_sync SET status='preflight',stage='preflight',progress=0.01,
+                       eta_seconds=NULL,error=NULL,mismatch_reason=NULL,updated_at=? WHERE id=?""",
+                (now, sync_id),
+            )
 
     def update_stage(self, sync_id, stage, progress=None, eta_seconds=None, analysis_id=None):
         now = int(time.time())

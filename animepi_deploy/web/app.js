@@ -1981,7 +1981,8 @@ function wirePlayer() {
       }
       return;
     }
-    player.paused ? player.play() : player.pause();
+    if (player.paused) player.play().catch(error => showToast(error?.message || 'Playback needs a tap.'));
+    else player.pause();
   };
   let surfaceClickTimer = null;
 
@@ -2057,18 +2058,24 @@ function wirePlayer() {
   seek.addEventListener('pointerleave', () => { $('vpScrubTime').hidden = true; });
   window.addEventListener('pointerup', () => { scrubbing = false; });
 
-  player.addEventListener('timeupdate', () => {
+  const updatePlayerTimeline = () => {
     const d = player.duration || 0;
     $('vpPlayed').style.width = `${(d ? player.currentTime / d : 0) * 100}%`;
     $('vpTime').textContent = `${fmtClock(player.currentTime)} / ${fmtClock(d)}`;
-  });
+  };
+  player.addEventListener('timeupdate', updatePlayerTimeline);
   player.addEventListener('progress', () => {
     const d = player.duration || 0;
     if (d && player.buffered.length) {
       $('vpBuffered').style.width = `${(player.buffered.end(player.buffered.length - 1) / d) * 100}%`;
     }
   });
-  player.addEventListener('loadedmetadata', () => { $('vpSpeed').value = String(player.playbackRate || 1); updateVolIcon(); updatePlayIcon(); });
+  player.addEventListener('loadedmetadata', () => {
+    $('vpSpeed').value = String(player.playbackRate || 1);
+    updateVolIcon();
+    updatePlayIcon();
+    updatePlayerTimeline();
+  });
   player.addEventListener('volumechange', updateVolIcon);
 
   wrap.addEventListener('mousemove', showControls);

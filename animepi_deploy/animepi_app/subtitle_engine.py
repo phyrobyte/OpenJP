@@ -18,6 +18,7 @@ from animepi_app.subtitles import ENGINE_VERSION
 
 CHUNK_SECONDS = 300
 OVERLAP_SECONDS = 5
+TIMING_VERSION = "vad-stabilized-v2"
 
 
 class AudioLanguageMismatch(RuntimeError):
@@ -97,16 +98,24 @@ def _stabilize_segments_with_vad(segments, vad_segments):
         segment = dict(source)
         start = int(segment["start_ms"])
         end = max(start + 1, int(segment["end_ms"]))
-        if end - start > 35_000 and speech:
-            # With whisper.cpp VAD, a post-silence segment may start at the end
-            # of the prior utterance and end at the real utterance. Prefer the
-            # speech window touching the trailing boundary in that case.
+        if speech:
+            # With whisper.cpp VAD, a segment may start at the end of the prior
+            # utterance and end at the real utterance. Reconstruct the contiguous
+            # speech group touching its trailing boundary on the episode clock.
             trailing = [item for item in speech if abs(int(item["end_ms"]) - end) <= 1200]
             leading = [item for item in speech if abs(int(item["start_ms"]) - start) <= 1200]
             if trailing:
                 chosen = min(trailing, key=lambda item: abs(int(item["end_ms"]) - end))
-                start, end = int(chosen["start_ms"]), int(chosen["end_ms"])
-            elif leading:
+                chosen_index = speech.index(chosen)
+                group_start = int(chosen["start_ms"])
+                while chosen_index > 0:
+                    previous = speech[chosen_index - 1]
+                    if int(previous["end_ms"]) < group_start - 800 or int(previous["start_ms"]) < start - 1200:
+                        break
+                    group_start = int(previous["start_ms"])
+                    chosen_index -= 1
+                start, end = group_start, int(chosen["end_ms"])
+            elif end - start > 35_000 and leading:
                 chosen = min(leading, key=lambda item: abs(int(item["start_ms"]) - start))
                 start, end = int(chosen["start_ms"]), int(chosen["end_ms"])
         segment["start_ms"], segment["end_ms"] = start, max(start + 1, end)
@@ -354,10 +363,10 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
     output_path = cache_dir / ("en.json" if str(language).startswith("en") else "ja.json")
     cached = _read_json(output_path)
     if cached and cached.get("segments"):
-        if cached.get("timing") != "vad-stabilized-v1":
+        if cached.get("timing") != TIMING_VERSION:
             vad = _read_json(cache_dir / "vad.json", {}).get("segments") or []
             cached["segments"] = _stabilize_segments_with_vad(cached["segments"], vad)
-            cached["timing"] = "vad-stabilized-v1"
+            cached["timing"] = TIMING_VERSION
             _atomic_json(output_path, cached)
         return analysis, cached["segments"]
 
@@ -410,7 +419,7 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
 
     merged = _stabilize_segments_with_vad(_merge_segments(completed), vad_segments)
     _atomic_json(output_path, {
-        "engine": ENGINE_VERSION, "timing": "vad-stabilized-v1",
+        "engine": ENGINE_VERSION, "timing": TIMING_VERSION,
         "language": language, "segments": merged,
     })
     path_name = "en_path" if str(language).startswith("en") else "ja_path"

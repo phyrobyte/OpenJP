@@ -12,7 +12,8 @@ AnimePi is a private Raspberry Pi anime library system with a local web player, 
 - Tracks configured anime series and can poll Nyaa/Jimaku metadata sources.
 - Organizes finished video files into a local media library.
 - Preserves source media and serves verified H.264 directly, remuxes compatible streams, or builds authenticated CMAF/fMP4 HLS renditions.
-- Parses ASS/SSA/SRT/VTT through one canonical cue model and aligns Japanese tracks to local Whisper/VAD timestamps.
+- Parses ASS/SSA/SRT/VTT through one canonical cue model, rejects mismatched tracks, aligns Japanese to local ASR, and aligns English independently to translated ASR with Silero speech boundaries.
+- Provides distinct Watch and Study playback modes, revisioned subtitle calibration, and an evidence-only learning action dashboard.
 - Serves a local web UI for playback, library browsing, profiles, telemetry, and learning data.
 - Provides an authoritative Anki add-on bridge, managed `AnimePi Immersion` schema, durable outbox, and review telemetry.
 - Stores mutable state and persistent jobs in a WAL-mode SQLite database with migration, backup, export, restore, and health commands.

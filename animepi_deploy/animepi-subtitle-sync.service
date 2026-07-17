@@ -12,12 +12,11 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/pi/animepi/venv/bin/python /home/pi/animepi/current/animepi_worker.py --kinds subtitle-sync
 Restart=on-failure
 RestartSec=30
-Nice=19
+Nice=15
 IOSchedulingClass=idle
-CPUQuota=35%
-CPUWeight=5
+CPUQuota=250%
+CPUWeight=10
 MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target
-

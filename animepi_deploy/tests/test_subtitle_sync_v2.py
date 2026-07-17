@@ -1,0 +1,156 @@
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from animepi_app.storage import Database
+from animepi_app.subtitle_engine import _merge_segments, lexical_correspondence
+from animepi_app.subtitles import (
+    Anchor,
+    Cue,
+    SubtitleRepository,
+    anchors_from_asr,
+    apply_profile_correction,
+    classify_cue,
+    fit_transform,
+    parse_subtitle,
+    preflight_track,
+    render_vtt,
+    subtitle_profile,
+)
+
+
+class ParserClassificationTests(unittest.TestCase):
+    def test_ass_filters_drawings_duplicates_and_alignment_noise(self):
+        content = """[Script Info]
+ScriptType: v4.00+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,24,&H00FFFFFF,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+Style: Sign,Arial,24,&H00FFFFFF,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+Style: Karaoke,Arial,24,&H00FFFFFF,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,A,0,0,0,,本当に行くの？
+Dialogue: 1,0:00:01.00,0:00:02.00,Default,A,0,0,0,,本当に行くの？
+Dialogue: 0,0:00:02.00,0:00:03.00,Karaoke,,0,0,0,,{\\k20}la {\\k20}la
+Dialogue: 0,0:00:03.00,0:00:04.00,Sign,,0,0,0,,駅前
+Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,[door closes]
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.ass"
+            path.write_text(content, encoding="utf-8")
+            cues = parse_subtitle(path)
+        profile = subtitle_profile(cues)
+        self.assertEqual(profile["dialogue"], 1)
+        self.assertEqual(profile["kinds"]["song"], 1)
+        self.assertEqual(profile["kinds"]["sign"], 1)
+        self.assertEqual(profile["kinds"]["sdh"], 1)
+        self.assertEqual(len(cues), 4)
+
+    def test_cue_classifier_handles_vector_karaoke_sign_and_sdh(self):
+        self.assertEqual(classify_cue("{\\p1}m 0 0 l 4 4", "m 0 0 l 4 4")[0], "drawing")
+        self.assertEqual(classify_cue("{\\k30}hello", "hello")[0], "song")
+        self.assertEqual(classify_cue("Station", "Station", "Sign")[0], "sign")
+        self.assertEqual(classify_cue("[music]", "[music]")[0], "sdh")
+
+
+class AlignmentV2Tests(unittest.TestCase):
+    WORDS = [
+        "amber", "bridge", "candle", "driven", "ember", "forest", "garden", "harbor",
+        "island", "jacket", "kernel", "lantern", "meadow", "needle", "orbit", "paper",
+        "quartz", "river", "silver", "temple", "umber", "velvet", "window", "yellow",
+    ]
+
+    def test_english_alignment_is_independent_and_supports_split_asr(self):
+        cues = []
+        segments = []
+        for index, word in enumerate(self.WORDS):
+            start = index * 4000
+            cues.append(Cue(str(index), start, start + 2200, f"{word} signal confirmed"))
+            segments.extend([
+                {"start_ms": start + 1200, "end_ms": start + 1900, "text": word},
+                {"start_ms": start + 1900, "end_ms": start + 3400, "text": "signal confirmed"},
+            ])
+        anchors = anchors_from_asr(cues, segments, "en")
+        transform = fit_transform(anchors, cues[-1].end_ms)
+        self.assertGreaterEqual(len(anchors), 20)
+        self.assertAlmostEqual(transform.offset_ms, 1200, delta=250)
+        self.assertTrue(transform.auto_apply)
+
+    def test_many_subtitle_cues_can_share_one_asr_segment(self):
+        cues = [
+            Cue("a", 1000, 1800, "we have to leave"),
+            Cue("b", 1800, 2600, "there is no time"),
+            Cue("c", 5000, 6000, "close the gate"),
+        ]
+        segments = [
+            {"start_ms": 2100, "end_ms": 3800, "text": "we have to leave there is no time"},
+            {"start_ms": 6100, "end_ms": 7200, "text": "close the gate"},
+        ]
+        anchors = anchors_from_asr(cues, segments, "en")
+        self.assertEqual(len(anchors), 3)
+        self.assertLess(anchors[0].video_ms, anchors[1].video_ms)
+
+    def test_wrong_episode_is_rejected_before_analysis(self):
+        cues = [Cue(str(index), index * 60_000, index * 60_000 + 2000, "dialogue") for index in range(82)]
+        reason = preflight_track(cues, 24 * 60_000, "en")
+        self.assertIn("different media", reason)
+
+    def test_lexical_mismatch_evidence_is_near_zero(self):
+        cues = [Cue("1", 0, 1000, "the northern gate is open")]
+        segments = [{"start_ms": 0, "end_ms": 1000, "text": "purple bicycle astronomy"}]
+        self.assertLess(lexical_correspondence(cues, segments, "en"), 0.01)
+
+    def test_chunk_overlap_deduplicates_identical_segments(self):
+        chunks = [
+            [{"start_ms": 294_000, "end_ms": 296_000, "text": "same", "words": []}],
+            [{"start_ms": 294_500, "end_ms": 296_500, "text": "same", "words": []},
+             {"start_ms": 297_000, "end_ms": 299_000, "text": "next", "words": []}],
+        ]
+        self.assertEqual([item["text"] for item in _merge_segments(chunks)], ["same", "next"])
+
+
+class PersistenceAndCorrectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.database = Database(Path(self.tmp.name) / "animepi.db")
+        now = int(time.time())
+        with self.database.transaction(immediate=True) as conn:
+            conn.execute(
+                "INSERT INTO media_sources(id,relative_path,fingerprint,probe,timeline_origin_ms,updated_at) VALUES(?,?,?,?,?,?)",
+                ("source", "episode.mkv", "fingerprint", "{}", 0, now),
+            )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_adjustments_are_revisioned_and_undoable(self):
+        repo = SubtitleRepository(self.database)
+        first = repo.save_adjustment("profile", "source", "track", 100, [])
+        second = repo.save_adjustment("profile", "source", "track", 200, [])
+        restored = repo.undo_adjustment("profile", "source", "track")
+        self.assertEqual((first["revision"], second["revision"]), (1, 2))
+        self.assertEqual(restored["delta_ms"], 100)
+        self.assertEqual(restored["revision"], 3)
+
+    def test_two_manual_anchors_fit_offset_and_drift(self):
+        correction = {"delta_ms": 0, "anchors": [
+            {"subtitle_ms": 10_000, "video_ms": 10_200},
+            {"subtitle_ms": 110_000, "video_ms": 110_700},
+        ]}
+        self.assertAlmostEqual(apply_profile_correction(60_000, correction), 60_450, delta=1)
+
+    def test_rendering_uses_refined_timing_then_profile_correction(self):
+        cues = [Cue("cue", 1000, 2000, "hello")]
+        rendered = render_vtt(
+            cues, cue_timings={"cue": {"start_ms": 1500, "end_ms": 2500}},
+            profile_adjustment={"delta_ms": 100, "anchors": []}, timeline_origin_ms=50,
+        )
+        self.assertIn("00:00:01.550 --> 00:00:02.550", rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()

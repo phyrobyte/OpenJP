@@ -3,19 +3,22 @@
 
 import argparse
 import fcntl
+import json
 import os
 import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import animepi
 from animepi_app.jobs import JobRepository
 from animepi_app.media import MediaRepository
 from animepi_app.storage import repositories
+from animepi_app.subtitle_engine import AudioLanguageMismatch, analyze_audio, lexical_correspondence
 from animepi_app.subtitles import (
-    SubtitleRepository, anchors_from_asr, anchors_from_primary, fit_transform,
-    parse_subtitle, transform_from_record, whisper_segments,
+    SubtitleRepository, anchors_from_asr, cue_timings_from_asr, fit_transform,
+    parse_subtitle, preflight_track,
 )
 
 
@@ -49,40 +52,88 @@ def run_job(cfg, job, jobs, media):
             lock.close()
         return
     if kind == "subtitle-sync":
-        syncs = SubtitleRepository(jobs.database)
-        sync = syncs.sync(job["payload"]["sync_id"])
-        if not sync:
-            raise KeyError("Subtitle synchronization record was not found")
-        syncs.claim(sync["id"])
-        source = media.source(sync["source_id"])
-        track = syncs.track(sync["track_id"])
-        if not source or not track:
-            raise KeyError("Subtitle source identity is stale")
-        video = media.resolve(source["relative_path"])
-        subtitle = media.resolve(track["relative_path"])
-        cues = parse_subtitle(subtitle)
-        if track["language"].startswith("ja"):
-            policy = cfg.get("subtitle_sync") or {}
-            segments = whisper_segments(
-                video,
-                policy.get("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli"),
-                policy.get("model", "/home/pi/animepi/models/ggml-small-q5_1.bin"),
-                policy.get("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin"),
-                source["probe"].get("audio_index"),
-            )
-            anchors = anchors_from_asr(cues, segments)
-        else:
-            primary = syncs.ready_language(sync["source_id"], "ja")
-            if not primary:
-                raise RuntimeError("Synchronize a Japanese subtitle track before secondary tracks")
-            primary_track = syncs.track(primary["track_id"])
-            primary_cues = parse_subtitle(media.resolve(primary_track["relative_path"]))
-            anchors = anchors_from_primary(primary_cues, cues, transform_from_record(primary["transform"]))
-        duration = max([cue.end_ms for cue in cues] or [0])
-        transform = fit_transform(anchors, duration, len(cues))
         try:
-            syncs.save_result(sync["id"], transform)
-            jobs.complete(job["id"], f"Subtitle synchronization confidence {transform.confidence:.2f}")
+            syncs = SubtitleRepository(jobs.database)
+            sync = syncs.sync(job["payload"]["sync_id"])
+            if not sync:
+                raise KeyError("Subtitle synchronization record was not found")
+            syncs.claim(sync["id"])
+            source = media.source(sync["source_id"])
+            track = syncs.track(sync["track_id"])
+            if not source or not track:
+                raise KeyError("Subtitle source identity is stale")
+            video = media.resolve(source["relative_path"])
+            subtitle = media.resolve(track["relative_path"])
+            cues = parse_subtitle(subtitle)
+            mismatch = preflight_track(
+                cues, int(float(source["probe"].get("duration") or 0) * 1000), track["language"],
+            )
+            if mismatch:
+                syncs.reject(sync["id"], mismatch)
+                jobs.complete(job["id"], f"Rejected: {mismatch}")
+                return
+
+            policy = cfg.get("subtitle_sync") or {}
+
+            def report(stage, fraction, eta, analysis_id):
+                # Analysis occupies most of the work; reserve the tail for alignment and rendering.
+                progress = 0.05 + fraction * 0.85
+                syncs.update_stage(sync["id"], stage, progress, eta, analysis_id)
+                jobs.update(job["id"], progress=progress, message=stage.replace("_", " ").title())
+                with jobs.database.connect() as conn:
+                    media_waiting = conn.execute(
+                        "SELECT 1 FROM jobs WHERE kind='media-rendition' AND status IN ('queued','running') LIMIT 1"
+                    ).fetchone()
+                if media_waiting:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    jobs.update(job["id"], message="Paused for interactive playback")
+                    while True:
+                        with jobs.database.connect() as conn:
+                            media_waiting = conn.execute(
+                                "SELECT 1 FROM jobs WHERE kind='media-rendition' AND status IN ('queued','running') LIMIT 1"
+                            ).fetchone()
+                        if not media_waiting:
+                            break
+                        time.sleep(2)
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+
+            try:
+                analysis, segments = analyze_audio(
+                    jobs.database, source, video, sync["audio_fingerprint"], track["language"], policy, report,
+                )
+            except AudioLanguageMismatch as exc:
+                syncs.reject(sync["id"], str(exc))
+                jobs.complete(job["id"], f"Rejected: {exc}")
+                return
+            correspondence = lexical_correspondence(cues, segments, track["language"])
+            if correspondence < 0.01:
+                reason = "Subtitle dialogue has negligible correspondence with this episode's audio."
+                syncs.reject(sync["id"], reason)
+                jobs.complete(job["id"], f"Rejected: {reason}")
+                return
+            syncs.update_stage(sync["id"], "aligning", 0.92, 30, analysis["id"])
+            jobs.update(job["id"], progress=0.92, message="Aligning subtitle cues")
+            language = "en" if track["language"].startswith("en") else "ja"
+            anchors = anchors_from_asr(cues, segments, language)
+            if len(anchors) < 2:
+                reason = "Too few reliable dialogue matches were found; raw timing remains active."
+                syncs.reject(sync["id"], reason)
+                jobs.complete(job["id"], f"Rejected: {reason}")
+                return
+            duration = max([cue.end_ms for cue in cues] or [0])
+            transform = fit_transform(anchors, duration, len(cues))
+            try:
+                vad_segments = json.loads(
+                    (Path(analysis["cache_dir"]) / "vad.json").read_text(encoding="utf-8")
+                ).get("segments", [])
+            except (OSError, ValueError):
+                vad_segments = []
+            timings = cue_timings_from_asr(cues, segments, language, vad_segments)
+            result = syncs.save_result(sync["id"], transform, anchors, timings, analysis["id"])
+            jobs.complete(
+                job["id"],
+                f"Subtitle {result['status']} at {transform.confidence:.2f} confidence",
+            )
         finally:
             lock.close()
         return

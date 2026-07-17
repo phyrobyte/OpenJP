@@ -885,10 +885,24 @@ def enriched_manifest(cfg, copy_result=True):
             MANIFEST_CACHE["path"] == str(manifest_path)
             and MANIFEST_CACHE["mtime_ns"] == mtime_ns
             and MANIFEST_CACHE.get("value") is not None
+            and time.monotonic() - MANIFEST_CACHE.get("created", 0) < 3
         ):
             value = MANIFEST_CACHE["value"]
             return json.loads(json.dumps(value)) if copy_result else value
     manifest = load_json(manifest_path, {"generated": 0, "series": []})
+    subtitle_state = {}
+    try:
+        db, _documents = repositories(cfg)
+        with db.connect() as conn:
+            rows = conn.execute(
+                """SELECT t.*,s.status AS sync_state,s.confidence,s.revision,s.mismatch_reason
+                   FROM subtitle_tracks t LEFT JOIN subtitle_sync s ON s.id=(
+                       SELECT x.id FROM subtitle_sync x WHERE x.track_id=t.id ORDER BY x.updated_at DESC LIMIT 1
+                   )"""
+            ).fetchall()
+        subtitle_state = {row["relative_path"]: dict(row) for row in rows}
+    except Exception:
+        subtitle_state = {}
     for series in manifest.get("series", []):
         for season in series.get("seasons", []):
             visible_episodes = []
@@ -897,6 +911,20 @@ def enriched_manifest(cfg, copy_result=True):
                 if video_rel.endswith((".web.mp4", ".part.mp4")):
                     continue
                 ep["subs"] = sidecar_subs(lib, ep.get("video", ""))
+                ep["subtitle_tracks"] = []
+                for key, path in ep["subs"].items():
+                    known = subtitle_state.get(path, {})
+                    ep["subtitle_tracks"].append({
+                        "id": known.get("id"), "key": key, "path": path,
+                        "language": known.get("language") or ("ja" if key.startswith("ja") else "en" if key.startswith("en") else "und"),
+                        "dialogue_count": known.get("dialogue_count"),
+                        "excluded_count": known.get("excluded_count"),
+                        "classification": json.loads(known.get("classification") or "{}"),
+                        "sync_state": known.get("sync_state") or "raw",
+                        "confidence": known.get("confidence") or 0,
+                        "active_revision": known.get("revision") or 0,
+                        "rejection_reason": known.get("mismatch_reason"),
+                    })
                 video = lib / video_rel
                 web = video.with_suffix(".web.mp4")
                 # A manifest request can cover hundreds of episodes. Only use
@@ -1671,7 +1699,8 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/learning/summary":
                 app_state = load_state(self.cfg)
                 prof = profile_for(app_state, self.profile_id(app_state))
-                self.send_json(self.learning_summary(prof))
+                version = parse_qs(parsed.query).get("version", ["3"])[0]
+                self.send_json(self.learning_summary_v2(prof) if version == "2" else self.learning_summary(prof))
             elif path == "/api/anki-bridge/status":
                 app_state = load_state(self.cfg)
                 prof = profile_for(app_state, self.profile_id(app_state))
@@ -1729,7 +1758,20 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             elif path == "/api/subtitle-sync/status":
                 qs = parse_qs(parsed.query)
                 db, _documents = repositories(self.cfg)
-                result = SubtitleRepository(db).sync(qs.get("sync_id", [""])[0])
+                syncs = SubtitleRepository(db)
+                video = qs.get("video", [""])[0]
+                if video:
+                    media = MediaRepository(
+                        db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir")
+                    )
+                    result = syncs.episode_status(media.register_source(video)["id"])
+                    app_state = load_state(self.cfg)
+                    profile_id = self.profile_id(app_state)
+                    for track in result["tracks"]:
+                        track["adjustment"] = syncs.adjustment(profile_id, result["source_id"], track["id"])
+                        track["transformed_timing_active"] = track.get("sync_status") == "ready"
+                else:
+                    result = syncs.sync(qs.get("sync_id", [""])[0])
                 self.send_json(result or {"error": "Subtitle synchronization not found."}, status=200 if result else 404)
             elif path.startswith("/media/"):
                 self.send_media(path[len("/media/"):])
@@ -1860,6 +1902,14 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.queue_subtitle_sync()
             elif path == "/api/subtitle-sync/adjustment":
                 self.save_subtitle_adjustment()
+            elif path == "/api/subtitle-sync/anchor":
+                self.save_subtitle_anchor()
+            elif path == "/api/subtitle-sync/reset":
+                self.mutate_subtitle_adjustment("reset")
+            elif path == "/api/subtitle-sync/undo":
+                self.mutate_subtitle_adjustment("undo")
+            elif path == "/api/subtitle-sync/recompute":
+                self.recompute_subtitle_sync()
             elif path == "/api/cards":
                 self.save_card()
             elif path == "/api/known-words":
@@ -2234,32 +2284,45 @@ class AnimePiHandler(BaseHTTPRequestHandler):
     def queue_subtitle_sync(self):
         body = self.read_json_body()
         video = str(body.get("video") or "")
-        subtitle = str(body.get("path") or "")
-        language = str(body.get("language") or "").lower()[:12]
-        if not video or not subtitle:
-            raise ValueError("video and subtitle path are required")
+        requested = body.get("tracks") if isinstance(body.get("tracks"), list) else [body]
+        if not video or not requested:
+            raise ValueError("video and at least one subtitle track are required")
         db, _documents = repositories(self.cfg)
         media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
         source = media.register_source(video)
-        subtitle_path = media.resolve(subtitle)
-        if subtitle_path.suffix.lower() not in SUB_EXTS:
-            raise ValueError("Unsupported subtitle format")
-        if not language:
-            language = "ja" if ".ja." in subtitle_path.name.lower() else "en" if ".en." in subtitle_path.name.lower() else "und"
         syncs = SubtitleRepository(db)
-        track = syncs.register_track(source["id"], subtitle, language, subtitle_path)
         audio_fingerprint = hashlib.sha256(
-            f"{source['fingerprint']}\0{source['probe'].get('audio_index')}".encode()
+            f"{source['fingerprint']}\0{source['probe'].get('audio_index')}\0"
+            f"{source['probe'].get('audio_language')}\0{source['timeline_origin_ms']}".encode()
         ).hexdigest()
-        sync = syncs.enqueue_sync(source["id"], track["id"], audio_fingerprint)
-        if sync["status"] in ("ready", "review"):
-            self.send_json({"ok": True, "sync": syncs.sync(sync["id"])})
-            return
-        job = JobRepository(db).enqueue(
-            "subtitle-sync", {"sync_id": sync["id"]}, priority=50,
-            dedupe_key=sync["id"],
+        results = []
+        jobs = []
+        for item in requested[:8]:
+            subtitle = str(item.get("path") or "")
+            language = str(item.get("language") or "").lower()[:12]
+            if not subtitle:
+                continue
+            subtitle_path = media.resolve(subtitle)
+            if subtitle_path.suffix.lower() not in SUB_EXTS:
+                raise ValueError("Unsupported subtitle format")
+            if not language:
+                name = subtitle_path.name.lower()
+                language = "ja" if ".ja." in name else "en" if ".en." in name else "und"
+            track = syncs.register_track(source["id"], subtitle, language, subtitle_path)
+            sync = syncs.enqueue_sync(source["id"], track["id"], audio_fingerprint)
+            results.append(syncs.sync(sync["id"]))
+            if sync["status"] not in ("ready", "review"):
+                jobs.append(JobRepository(db).enqueue(
+                    "subtitle-sync", {"sync_id": sync["id"]}, priority=50,
+                    dedupe_key=sync["id"],
+                ))
+        if not results:
+            raise ValueError("No valid subtitle tracks were supplied")
+        self.send_json(
+            {"ok": True, "sync": results[0], "syncs": results, "job": jobs[0] if jobs else None,
+             "jobs": jobs, "status": syncs.episode_status(source["id"])},
+            status=202 if jobs else 200,
         )
-        self.send_json({"ok": True, "sync": syncs.sync(sync["id"]), "job": job}, status=202)
 
     def save_subtitle_adjustment(self):
         body = self.read_json_body()
@@ -2271,12 +2334,83 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         source = media.register_source(video)
         app_state = load_state(self.cfg)
         profile_id = self.profile_id(app_state)
-        result = SubtitleRepository(db).save_adjustment(
-            profile_id, source["id"], str(body.get("track_id") or ""),
-            max(-120000, min(120000, int(body.get("delta_ms") or 0))),
-            list(body.get("anchors") or [])[:20],
+        syncs = SubtitleRepository(db)
+        track_id = str(body.get("track_id") or "")
+        current = syncs.adjustment(profile_id, source["id"], track_id)
+        if "nudge_ms" in body:
+            delta = int(current.get("delta_ms") or 0) + int(body.get("nudge_ms") or 0)
+        else:
+            delta = int(body.get("delta_ms") or 0)
+        result = syncs.save_adjustment(
+            profile_id, source["id"], track_id,
+            max(-120000, min(120000, delta)),
+            list(body.get("anchors", current.get("anchors") or []))[:20],
         )
-        self.send_json({"ok": True, "adjustment": result})
+        self.send_json(self.subtitle_mutation_response(source, track_id, result))
+
+    def subtitle_mutation_response(self, source, track_id, adjustment):
+        syncs = SubtitleRepository(repositories(self.cfg)[0])
+        result = syncs.result(source["id"], track_id) if track_id else None
+        revision = int(adjustment.get("revision") or 0) + int((result or {}).get("revision") or 0)
+        return {
+            "ok": True, "adjustment": adjustment, "revision": revision,
+            "subtitle_url_revision": f"{source['id']}-{track_id}-{revision}",
+        }
+
+    def _subtitle_mutation_context(self, body):
+        video = str(body.get("video") or "")
+        if not video:
+            raise ValueError("video is required")
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        source = media.register_source(video)
+        app_state = load_state(self.cfg)
+        return db, source, self.profile_id(app_state), str(body.get("track_id") or "")
+
+    def save_subtitle_anchor(self):
+        body = self.read_json_body()
+        db, source, profile_id, track_id = self._subtitle_mutation_context(body)
+        if not track_id:
+            raise ValueError("track_id is required")
+        syncs = SubtitleRepository(db)
+        current = syncs.adjustment(profile_id, source["id"], track_id)
+        anchor = {
+            "subtitle_ms": max(0, float(body.get("subtitle_ms") or 0)),
+            "video_ms": max(0, float(body.get("video_ms") or 0)),
+            "cue_id": str(body.get("cue_id") or "")[:100],
+        }
+        anchors = [item for item in current.get("anchors") or [] if item.get("cue_id") != anchor["cue_id"]]
+        anchors.append(anchor)
+        anchors = sorted(anchors, key=lambda item: item["subtitle_ms"])[-20:]
+        result = syncs.save_adjustment(
+            profile_id, source["id"], track_id, current.get("delta_ms", 0), anchors,
+        )
+        self.send_json(self.subtitle_mutation_response(source, track_id, result))
+
+    def mutate_subtitle_adjustment(self, action):
+        body = self.read_json_body()
+        db, source, profile_id, track_id = self._subtitle_mutation_context(body)
+        syncs = SubtitleRepository(db)
+        if action == "undo":
+            result = syncs.undo_adjustment(profile_id, source["id"], track_id)
+        else:
+            result = syncs.save_adjustment(profile_id, source["id"], track_id, 0, [])
+        self.send_json(self.subtitle_mutation_response(source, track_id, result))
+
+    def recompute_subtitle_sync(self):
+        body = self.read_json_body()
+        sync_id = str(body.get("sync_id") or "")
+        if not sync_id:
+            raise ValueError("sync_id is required")
+        db, _documents = repositories(self.cfg)
+        syncs = SubtitleRepository(db)
+        sync = syncs.recompute(sync_id)
+        if not sync:
+            raise KeyError("Subtitle synchronization not found")
+        job = JobRepository(db).enqueue(
+            "subtitle-sync", {"sync_id": sync_id}, priority=55, dedupe_key=sync_id,
+        )
+        self.send_json({"ok": True, "sync": sync, "job": job}, status=202)
 
     def save_word_events(self):
         body = self.read_json_body()
@@ -2324,7 +2458,7 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             save_state(cfg, app_state)
         self.send_json({"ok": True})
 
-    def learning_summary(self, prof):
+    def learning_summary_v2(self, prof):
         stages = {name: 0 for name in learning.WORD_STATES + learning.MANUAL_STATES}
         for item in prof.get("word_stats", {}).values():
             stage = item.get("status", "encountered")
@@ -2338,29 +2472,90 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         }
         srs = learning.srs_metrics(prof)
         limit = learning.adaptive_card_limit(prof)
-        if limit == 0:
-            decision = "New cards paused while retrieval load recovers"
-        elif limit < learning.MAX_DAILY_CARDS:
-            decision = f"New cards reduced to {limit} by current review load"
-        else:
-            decision = f"Up to {limit} contextual cards available today"
-        aci = load_json(Path(self.cfg["library_dir"]) / ".animepi_learning" / "aci-shadow-report.json", {})
+        outbox = prof.get("anki_outbox", [])
         devices = [item for item in prof.get("anki_devices", {}).values() if not item.get("revoked")]
         return {
-            "version": 2,
-            "stages": stages,
-            "evidence": evidence,
-            "srs": srs,
+            "version": 2, "stages": stages, "evidence": evidence, "srs": srs,
             "adaptive_card_limit": limit,
-            "adaptive_decision": decision,
+            "adaptive_decision": f"Up to {limit} contextual cards available today" if limit else "New cards paused",
             "outbox": {
-                "pending": len(learning.pending_notes(prof, 10)),
-                "created": sum(x.get("status") == "created" for x in prof.get("anki_outbox", [])),
-                "failed": sum(x.get("status") == "failed" for x in prof.get("anki_outbox", [])),
+                "pending": sum(item.get("status") in ("pending", "retry", "leased") for item in outbox),
+                "created": sum(item.get("status") == "created" for item in outbox),
+                "failed": sum(item.get("status") in ("failed", "blocked") for item in outbox),
             },
             "bridge": {"devices": len(devices), "last_seen": max([int(item.get("last_seen", 0)) for item in devices] or [0])},
-            "causal": aci,
-            "flags": prof.get("learning_flags", {}),
+            "causal": {}, "flags": prof.get("learning_flags", {}),
+        }
+
+    def learning_summary(self, prof):
+        now = int(time.time())
+        today_key = time.strftime("%Y-%m-%d", time.localtime(now))
+        srs = learning.srs_metrics(prof)
+        devices = [item for item in prof.get("anki_devices", {}).values() if not item.get("revoked")]
+        outbox = prof.get("anki_outbox", [])
+        outbox_counts = {
+            state: sum(item.get("status") == state for item in outbox)
+            for state in ("pending", "leased", "created", "blocked", "retry", "failed")
+        }
+        progress = sorted(
+            ({"video": video, **item} for video, item in prof.get("progress", {}).items()),
+            key=lambda item: int(item.get("updated", 0)), reverse=True,
+        )
+        vocabulary = []
+        for item in sorted(
+            prof.get("word_stats", {}).values(), key=lambda value: int(value.get("last_seen", 0)), reverse=True,
+        )[:50]:
+            status = item.get("status")
+            if status == "ignored":
+                category = "Ignored"
+            elif status == "declared_known":
+                category = "Known"
+            elif int(item.get("retrievals", 0)) or int(item.get("maintenance_successes", 0)):
+                category = "Reviewed"
+            elif int(item.get("cards", 0)):
+                category = "Mined"
+            elif int(item.get("noticed", 0)):
+                category = "Looked up"
+            else:
+                category = "Seen"
+            context = (item.get("contexts") or [{}])[-1]
+            vocabulary.append({
+                "lemma": item.get("lemma", ""), "reading": item.get("reading", ""),
+                "category": category, "last_seen": item.get("last_seen", 0),
+                "title": context.get("title", ""), "video": context.get("video", ""),
+                "sentence": context.get("sentence", ""), "status": status or "encountered",
+            })
+        weekly = []
+        for offset in range(6, -1, -1):
+            stamp = now - offset * 86400
+            key = time.strftime("%Y-%m-%d", time.localtime(stamp))
+            weekly.append({"date": key, "seconds": int(prof.get("immersion_days", {}).get(key, 0))})
+        telemetry_query = str((prof.get("settings") or {}).get("anki", {}).get("telemetry_query") or "tag:AnimePi")
+        return {
+            "version": 3,
+            "today": {
+                "immersion_seconds": int(prof.get("immersion_days", {}).get(today_key, 0)),
+                "goal_minutes": int((prof.get("settings") or {}).get("daily_goal_minutes", 60)),
+                "reviews_due": srs.get("due", 0),
+                "pending_cards": outbox_counts["pending"] + outbox_counts["retry"] + outbox_counts["leased"],
+                "blocked_cards": outbox_counts["blocked"] + outbox_counts["failed"],
+                "continue": progress[0] if progress else None,
+            },
+            "weekly_immersion": weekly,
+            "recent_vocabulary": vocabulary,
+            "recent_episodes": progress[:10],
+            "anki": {
+                "connected": bool(devices), "devices": len(devices),
+                "last_sync": max([int(item.get("last_seen", 0)) for item in devices] or [0]),
+                "due": srs.get("due", 0), "reviews_7d": srs.get("reviews_7d", 0),
+                "outbox": outbox_counts, "telemetry_query": telemetry_query,
+                "query_matches": srs.get("reviews_30d", 0),
+                "configuration_error": "" if devices else "Pair the AnimePi Anki add-on to import mined cards.",
+            },
+            # Compatibility fields remain for clients from the previous release.
+            "srs": srs,
+            "outbox": {"pending": outbox_counts["pending"] + outbox_counts["retry"],
+                       "created": outbox_counts["created"], "failed": outbox_counts["failed"]},
         }
 
     def create_episode_plan(self):
@@ -3060,15 +3255,35 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         track = syncs.register_track(source["id"], rel_path, language or "und", target)
         result = syncs.result(source["id"], track["id"])
         transform = transform_from_record(result["transform"]) if result and result["status"] == "ready" else None
+        cue_timings = syncs.cue_timings(result["id"]) if transform else {}
+        app_state = load_state(self.cfg)
+        profile_id = self.profile_id(app_state)
+        adjustment = syncs.adjustment(profile_id, source["id"], track["id"])
+        prof = profile_for(app_state, profile_id)
+        legacy_offsets = prof.get("subtitle_offsets", {})
+        settings_offset = int((prof.get("settings") or {}).get("global_subtitle_offset_ms", 0) or 0)
+        legacy_delta = int(legacy_offsets.get(video_rel, settings_offset) or 0)
+        secondary_prefix = f"{video_rel}::secondary::"
+        for key, value in legacy_offsets.items():
+            suffix = key[len(secondary_prefix):] if key.startswith(secondary_prefix) else ""
+            if suffix and (suffix == language or suffix.startswith(language) or language.startswith(suffix)):
+                legacy_delta += int(value or 0)
+                break
+        if legacy_delta and not adjustment.get("revision"):
+            adjustment = syncs.save_adjustment(profile_id, source["id"], track["id"], legacy_delta, [])
         cache_root = Path(self.cfg["library_dir"]) / ".animepi_subtitle_cache"
         cache_root.mkdir(exist_ok=True)
         variant = hashlib.sha256(json.dumps({
             "track": track["fingerprint"], "transform": result.get("transform") if result else None,
-            "offset": offset_ms,
+            "engine_revision": result.get("revision") if result else 0,
+            "adjustment_revision": adjustment.get("revision", 0), "offset": offset_ms,
         }, sort_keys=True).encode()).hexdigest()[:32]
         cached = cache_root / f"{variant}.vtt"
         if not cached.exists():
-            text = render_vtt(parse_subtitle(target), transform, offset_ms)
+            text = render_vtt(
+                parse_subtitle(target), transform, offset_ms, cue_timings,
+                source.get("timeline_origin_ms", 0), adjustment,
+            )
             temporary = cached.with_suffix(f".{os.getpid()}.tmp")
             temporary.write_text(text, encoding="utf-8")
             temporary.replace(cached)

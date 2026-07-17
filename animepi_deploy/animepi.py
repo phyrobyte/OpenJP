@@ -132,6 +132,10 @@ def load_config(path):
     subtitle_sync.setdefault("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli")
     subtitle_sync.setdefault("model", "/home/pi/animepi/models/ggml-small-q5_1.bin")
     subtitle_sync.setdefault("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin")
+    subtitle_sync.setdefault("cache_dir", str(Path(cfg["library_dir"]).parent / ".animepi_subtitle_analysis"))
+    subtitle_sync.setdefault("threads", 3)
+    subtitle_sync.setdefault("max_temp_c", 78)
+    subtitle_sync.setdefault("resume_temp_c", 70)
     cfg["_path"] = str(p)
     return cfg
 
@@ -174,6 +178,10 @@ def write_template(path):
             "whisper_binary": "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli",
             "model": "/home/pi/animepi/models/ggml-small-q5_1.bin",
             "vad_model": "/home/pi/animepi/models/ggml-silero-v6.2.0.bin",
+            "cache_dir": "/mnt/hdd/.animepi_subtitle_analysis",
+            "threads": 3,
+            "max_temp_c": 78,
+            "resume_temp_c": 70,
         },
         "discover": {
             "enabled": False,

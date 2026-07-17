@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _DATABASES = {}
 
 
@@ -163,8 +163,72 @@ class Database:
                     updated_at INTEGER NOT NULL,
                     PRIMARY KEY(profile_id, device_id)
                 );
+                CREATE TABLE IF NOT EXISTS audio_analyses (
+                    id TEXT PRIMARY KEY,
+                    source_id TEXT NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
+                    audio_fingerprint TEXT NOT NULL,
+                    engine_version TEXT NOT NULL,
+                    audio_index INTEGER,
+                    audio_language TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    eta_seconds INTEGER,
+                    cache_dir TEXT NOT NULL,
+                    vad_path TEXT,
+                    ja_path TEXT,
+                    en_path TEXT,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(source_id,audio_fingerprint,engine_version)
+                );
+                CREATE TABLE IF NOT EXISTS subtitle_alignment_anchors (
+                    sync_id TEXT NOT NULL REFERENCES subtitle_sync(id) ON DELETE CASCADE,
+                    cue_id TEXT NOT NULL,
+                    subtitle_ms REAL NOT NULL,
+                    audio_ms REAL NOT NULL,
+                    score REAL NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'engine',
+                    residual_ms REAL,
+                    PRIMARY KEY(sync_id,cue_id,audio_ms)
+                );
+                CREATE TABLE IF NOT EXISTS subtitle_cue_timings (
+                    sync_id TEXT NOT NULL REFERENCES subtitle_sync(id) ON DELETE CASCADE,
+                    cue_id TEXT NOT NULL,
+                    start_ms INTEGER NOT NULL,
+                    end_ms INTEGER NOT NULL,
+                    score REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY(sync_id,cue_id)
+                );
                 """
             )
+            additions = {
+                "subtitle_tracks": {
+                    "dialogue_count": "INTEGER NOT NULL DEFAULT 0",
+                    "excluded_count": "INTEGER NOT NULL DEFAULT 0",
+                    "classification": "TEXT NOT NULL DEFAULT '{}'",
+                },
+                "subtitle_sync": {
+                    "stage": "TEXT NOT NULL DEFAULT 'queued'",
+                    "progress": "REAL NOT NULL DEFAULT 0",
+                    "eta_seconds": "INTEGER",
+                    "p95_residual_ms": "REAL",
+                    "mismatch_reason": "TEXT",
+                    "analysis_id": "TEXT",
+                    "revision": "INTEGER NOT NULL DEFAULT 0",
+                },
+                "subtitle_adjustments": {
+                    "history": "TEXT NOT NULL DEFAULT '[]'",
+                    "revision": "INTEGER NOT NULL DEFAULT 0",
+                },
+            }
+            for table, columns in additions.items():
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                for name, declaration in columns.items():
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, int(time.time())),

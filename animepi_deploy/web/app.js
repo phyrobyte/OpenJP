@@ -48,7 +48,11 @@ const state = {
   wordEventBuffer: [],
   lastExposureKey: '',
   lastProgressAt: 0,
-  learningMode: 'flow',
+  learningMode: 'watch',
+  studyPausedCue: -1,
+  subtitleSync: null,
+  subtitleSyncTimer: null,
+  subtitleRevision: '',
   episodePlan: { primers: [], echoes: [] },
   echoIndex: 0,
   mediaPromises: new Map(),
@@ -701,16 +705,8 @@ function renderEpisodes() {
 
 async function openPlayer(ep) {
   const mediaReady = resolveEpisodeMedia(ep, true).catch(() => null);
-  let plan = { primers: [], echoes: [] };
-  try {
-    plan = await post('/api/learning/episode-plan', { video: ep.video, title: ep.title });
-  } catch (_) {}
-  state.episodePlan = plan;
+  state.episodePlan = { primers: [], echoes: [] };
   state.echoIndex = 0;
-  if (plan.primers?.length) {
-    showPrimers(ep, plan.primers);
-    return;
-  }
   await Promise.race([mediaReady, new Promise(resolve => setTimeout(resolve, 250))]);
   startPlayer(ep);
 }
@@ -933,14 +929,14 @@ function startPlayer(ep) {
   $('subSelect').value = state.primaryKey;
   $('subSelect2').innerHTML = `<option value="">None</option>` + keys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(subLabel(k))}</option>`).join('');
   $('subSelect2').value = state.secondaryKey;
-  const offsetMap = profile().subtitle_offsets || {};
-  state.runtimeOffsetMs = Number(offsetMap[ep.video] ?? settings().global_subtitle_offset_ms ?? 0);
-  state.secondaryOffsetMs = Number(offsetMap[secondaryOffsetKey(ep.video, state.secondaryKey)] || 0);
+  state.runtimeOffsetMs = 0;
+  state.secondaryOffsetMs = 0;
+  state.studyPausedCue = -1;
   applySubtitleScale();
   loadPlayerSubs(ep);
   route('player');
   $('loadStatus').textContent = '';
-  updateSyncReadout();
+  pollSubtitleSync(true).catch(() => {});
   updatePlayIcon();
   showControls();
   const started = performance.now();
@@ -1230,7 +1226,7 @@ function secondaryOffsetKey(video, track) {
 }
 
 function currentLearningMode() {
-  const experience = state.learningMode || 'flow';
+  const experience = state.learningMode || 'watch';
   if (!state.captionsOn) return 'audio_only';
   const primary = isJa(state.primaryKey) ? 'jp' : (state.primaryKey ? 'en' : 'none');
   const secondary = isJa(state.secondaryKey) ? 'jp' : (state.secondaryKey ? 'en' : 'none');
@@ -1301,6 +1297,7 @@ function pitchText(pitch) {
 
 async function openDict(word, sentence, evt, token = {}) {
   const pop = $('dictPopup');
+  if (state.learningMode === 'study') $('player').pause();
   // In fullscreen only the fullscreen element's subtree renders, so move the
   // popup into it; otherwise keep it on <body>.
   const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
@@ -1397,7 +1394,7 @@ function closeDict() {
 
 async function sceneMediaForCue(cue) {
   const ep = state.selectedEpisode;
-  if (state.learningMode !== 'focus' || !ep || !cue) return [];
+  if (state.learningMode !== 'study' || !ep || !cue) return [];
   const request = kind => post('/api/learning/media', {
     kind, video: ep.video, start: Math.max(0, cue.start - .35), end: cue.end + .45,
   }).catch(() => null);
@@ -1455,10 +1452,20 @@ function activeCueText(cues, t) {
 
 function updateCue(force = false) {
   const overlay = $('captionOverlay');
-  const primaryTime = $('player').currentTime - state.runtimeOffsetMs / 1000;
-  const secondaryTime = $('player').currentTime - (state.runtimeOffsetMs + state.secondaryOffsetMs) / 1000;
-  const pIdx = state.cues.findIndex(c => primaryTime >= c.start && primaryTime <= c.end);
+  const player = $('player');
+  const primaryTime = player.currentTime;
+  const secondaryTime = player.currentTime;
+  let pIdx = state.cues.findIndex(c => primaryTime >= c.start && primaryTime <= c.end);
   const sIdx = state.cues2.findIndex(c => secondaryTime >= c.start && secondaryTime <= c.end);
+  const previousCue = state.cues[state.activeCue];
+  if (state.learningMode === 'study' && previousCue && pIdx !== state.activeCue
+      && player.currentTime >= previousCue.end && player.currentTime <= previousCue.end + 0.75
+      && state.studyPausedCue !== state.activeCue && !player.paused) {
+    state.studyPausedCue = state.activeCue;
+    player.currentTime = previousCue.end;
+    player.pause();
+    pIdx = state.activeCue;
+  }
   if (state.captionsOn && subtitleShowsOverlay()) {
     const primary = pIdx >= 0 ? state.cues[pIdx].text : '';
     const primaryToks = pIdx >= 0 ? state.tokens[pIdx] : null;
@@ -1482,6 +1489,7 @@ function updateCue(force = false) {
   if (!force && pIdx === state.activeCue && sIdx === state.activeCue2) return;
   state.activeCue = pIdx;
   state.activeCue2 = sIdx;
+  $('cueActions').hidden = pIdx < 0;
   document.querySelectorAll('.cue').forEach(el => el.classList.toggle('active', Number(el.dataset.index) === pIdx));
   scrollActiveTranscriptCue(force);
   recordCueExposure(pIdx, sIdx);
@@ -1500,12 +1508,6 @@ function scrollActiveTranscriptCue(force = false) {
   container.scrollTo({ top: Math.max(0, top), behavior: force ? 'auto' : 'smooth' });
 }
 
-function updateSyncReadout() {
-  const status = state.subtitleSyncStatus ? ` · ${state.subtitleSyncStatus}` : '';
-  $('syncReadout').textContent = `Primary ${state.runtimeOffsetMs}ms · Secondary ${state.secondaryOffsetMs}ms${status}`;
-  updateCue();
-}
-
 async function queueSubtitleSync() {
   const ep = state.selectedEpisode;
   if (!ep || !state.primaryKey || !ep.subs?.[state.primaryKey]) {
@@ -1513,28 +1515,82 @@ async function queueSubtitleSync() {
     return;
   }
   const keys = [state.primaryKey, state.secondaryKey].filter((key, index, all) => key && all.indexOf(key) === index);
-  state.subtitleSyncStatus = 'calibration queued';
-  updateSyncReadout();
-  const queued = [];
-  for (const key of keys.sort((a, b) => Number(!a.startsWith('ja')) - Number(!b.startsWith('ja')))) {
+  const tracks = keys.map(key => {
     const track = (ep.subtitle_tracks || []).find(item => item.key === key || item.path === ep.subs[key]);
-    queued.push(await post('/api/subtitle-sync/jobs', {
-      video: ep.video,
-      path: ep.subs[key],
-      language: track?.language || key,
-    }));
-  }
-  const primary = queued[0]?.sync;
-  if (primary?.status === 'ready') {
-    state.subtitleSyncStatus = `synced ${(primary.confidence * 100).toFixed(0)}%`;
-    await loadPlayerSubs(ep);
-  } else if (primary?.status === 'review') {
-    state.subtitleSyncStatus = `needs review ${(primary.confidence * 100).toFixed(0)}%`;
-  } else {
-    state.subtitleSyncStatus = primary?.status || 'queued';
-  }
-  updateSyncReadout();
+    return { path: ep.subs[key], language: track?.language || key };
+  });
+  await post('/api/subtitle-sync/jobs', { video: ep.video, tracks });
+  await pollSubtitleSync(true);
   showToast('Audio-grounded subtitle calibration queued. You can keep watching.');
+}
+
+function selectedSyncTrack() {
+  const ep = state.selectedEpisode;
+  const path = ep?.subs?.[state.primaryKey];
+  return (state.subtitleSync?.tracks || []).find(track => track.relative_path === path) || null;
+}
+
+function subtitleStageLabel(track) {
+  const stage = track?.sync_state || track?.stage || 'raw';
+  return stage.replaceAll('_', ' ').replace(/^./, value => value.toUpperCase());
+}
+
+function renderSubtitleStatus() {
+  const status = state.subtitleSync;
+  const selected = selectedSyncTrack();
+  const active = (status?.tracks || []).some(track => ['queued', 'preflight', 'vad', 'transcribing_ja', 'translating_en', 'aligning'].includes(track.sync_status));
+  $('subtitleStatusLabel').textContent = selected ? subtitleStageLabel(selected) : 'Subtitle timing';
+  $('subtitleStatusBtn').classList.toggle('working', active);
+  $('subtitleStatusBtn').classList.toggle('ready', selected?.sync_status === 'ready');
+  $('subtitleSyncSummary').textContent = active
+    ? `${Math.round(Number(status.progress || 0) * 100)}% complete${status.eta_seconds ? ` · about ${Math.ceil(status.eta_seconds / 60)} min remaining` : ''}`
+    : selected?.sync_status === 'ready' ? 'Validated transformed timing is active.'
+      : selected?.sync_status === 'review' ? 'Analysis needs review; raw timing remains active.'
+        : selected?.sync_status === 'rejected' ? selected.mismatch_reason || 'This track was rejected.'
+          : 'Raw subtitle timing is active.';
+  $('subtitleTrackStatus').innerHTML = (status?.tracks || []).map(track => {
+    const confidence = track.confidence ? `${Math.round(track.confidence * 100)}% confidence` : '';
+    const residual = track.median_residual_ms != null ? `median ${Math.round(track.median_residual_ms)} ms · p95 ${Math.round(track.p95_residual_ms || 0)} ms` : '';
+    const detail = track.mismatch_reason || track.error || [confidence, residual].filter(Boolean).join(' · ') || `${track.dialogue_count || 0} dialogue cues`;
+    const progress = ['ready', 'review', 'rejected', 'failed'].includes(track.sync_status) ? 100 : Math.round(Number(track.progress || 0) * 100);
+    return `<div class="subtitle-track-row ${track.relative_path === state.selectedEpisode?.subs?.[state.primaryKey] ? 'selected' : ''}">
+      <div><strong>${escapeHtml((track.language || 'und').toUpperCase())}</strong><span>${escapeHtml(subtitleStageLabel(track))}</span></div>
+      <div class="sync-progress"><span style="width:${progress}%"></span></div><small>${escapeHtml(detail)}</small></div>`;
+  }).join('') || '<div class="empty">Choose Analyze to inspect the selected subtitle tracks.</div>';
+  $('selectedTrackTiming').textContent = selected ? `${(selected.language || 'und').toUpperCase()} selected track` : 'Selected track';
+  const adjustment = selected?.adjustment || {};
+  const correction = `${Number(adjustment.delta_ms || 0) >= 0 ? '+' : ''}${Number(adjustment.delta_ms || 0)} ms · ${(adjustment.anchors || []).length} anchors`;
+  $('selectedTrackMetrics').textContent = selected
+    ? `${selected.sync_status === 'ready' ? 'Engine timing active' : 'Raw engine timing'} · ${correction}`
+    : 'Manual corrections preview immediately';
+  $('recomputeSyncBtn').disabled = !selected?.sync_id;
+  $('matchCueBtn').disabled = !selected?.id || state.activeCue < 0;
+}
+
+async function pollSubtitleSync(force = false) {
+  clearTimeout(state.subtitleSyncTimer);
+  const ep = state.selectedEpisode;
+  if (!ep) return;
+  const status = await api(`/api/subtitle-sync/status?video=${encodeURIComponent(ep.video)}`);
+  if (state.selectedEpisode !== ep) return;
+  const previousRevision = state.subtitleRevision;
+  state.subtitleSync = status;
+  state.subtitleRevision = (status.tracks || []).map(track => `${track.id}:${track.revision || 0}`).join('|');
+  renderSubtitleStatus();
+  if (previousRevision && previousRevision !== state.subtitleRevision) await loadPlayerSubs(ep);
+  const active = (status.tracks || []).some(track => ['queued', 'preflight', 'vad', 'transcribing_ja', 'translating_en', 'aligning'].includes(track.sync_status));
+  if (active || force && !(status.tracks || []).length) {
+    state.subtitleSyncTimer = setTimeout(() => pollSubtitleSync().catch(() => {}), active ? 2500 : 1000);
+  }
+}
+
+async function mutateTrackTiming(endpoint, payload = {}) {
+  const ep = state.selectedEpisode;
+  const track = selectedSyncTrack();
+  if (!ep || !track?.id) return showToast('Analyze or load this track first.');
+  await post(endpoint, { video: ep.video, track_id: track.id, ...payload });
+  await loadPlayerSubs(ep);
+  await pollSubtitleSync();
 }
 
 /* ----- Custom video player ------------------------------------------------ */
@@ -1547,7 +1603,6 @@ function fmtClock(s) {
 
 function setCaptions(on) {
   state.captionsOn = on;
-  $('captionToggle').classList.toggle('active', on);
   $('vpCaptions').classList.toggle('active', on);
   updateCue();
 }
@@ -2180,9 +2235,7 @@ function continueAfterEpisode() {
 }
 
 function handleEpisodeEnded() {
-  state.echoIndex = 0;
-  if ((state.episodePlan?.echoes || []).length) showNextEcho();
-  else finishEpisodeLearning(0);
+  finishEpisodeLearning(0);
 }
 
 function statusChip(s) {
@@ -2711,92 +2764,54 @@ async function scanHealth() {
 
 function renderLearning() {
   const p = profile();
-  const seconds = p.immersion_seconds || 0;
   const cards = p.anki_outbox || p.cards || [];
-  const words = Object.values(p.word_stats || {});
-  const progress = Object.entries(p.progress || {});
-  const today = new Date();
-  const dateKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const todaySeconds = p.immersion_days?.[dateKey(today)] || 0;
-  const stages = state.learningSummary?.stages || {};
-  const srs = state.learningSummary?.srs || {};
-  const evidence = state.learningSummary?.evidence || {};
-  const outbox = state.learningSummary?.outbox || {};
-  const causal = state.learningSummary?.causal || {};
-  const pct = value => value == null ? 'No data' : `${Math.round(value * 100)}%`;
-  $('learningStats').innerHTML = `
-    <div class="learning-kpi"><span>Today</span><strong>${Math.round(todaySeconds / 60)} min</strong><small>active immersion</small></div>
-    <div class="learning-kpi"><span>Retrieval</span><strong>${pct(srs.retention_30d)}</strong><small>${srs.reviews_30d || 0} reviews in 30 days</small></div>
-    <div class="learning-kpi"><span>Workload</span><strong>${srs.due || 0} due</strong><small>${srs.workload_daily_7d || 0} reviews/day</small></div>
-    <div class="learning-kpi"><span>Queue policy</span><strong>${state.learningSummary?.adaptive_card_limit ?? 0} cards</strong><small>maximum new today</small></div>`;
+  const summary = state.learningSummary || {};
+  const today = summary.today || {};
+  const goalMinutes = Number(today.goal_minutes || settings().daily_goal_minutes || 60);
+  const minutes = Math.round(Number(today.immersion_seconds || 0) / 60);
+  const goalPercent = Math.min(100, minutes / Math.max(1, goalMinutes) * 100);
+  $('todayLearningNote').textContent = `${minutes} of ${goalMinutes} active minutes`;
+  $('learningToday').innerHTML = `<div class="today-goal"><strong>${minutes} min</strong><span>of ${goalMinutes} min</span><div class="goal-track"><i style="width:${goalPercent}%"></i></div></div>
+    <div class="today-actions"><div><strong>${today.reviews_due || 0}</strong><span>reviews due</span></div><div><strong>${today.pending_cards || 0}</strong><span>cards pending</span></div><div><strong>${today.blocked_cards || 0}</strong><span>need attention</span></div>
+    ${today.continue ? '<button class="text-btn primary" id="continueLearningBtn">Continue watching</button>' : ''}</div>`;
+  if ($('continueLearningBtn')) $('continueLearningBtn').onclick = () => {
+    const video = today.continue?.video;
+    const episode = state.series.flatMap(series => series.episodes || []).find(item => item.video === video);
+    if (episode) openPlayer(episode);
+    else route('library');
+  };
 
-  const flow = [
-    ['encountered', 'Encountered', evidence.possible_encounters || 0],
-    ['noticed', 'Noticed', evidence.notices || 0],
-    ['grounded', 'Grounded', evidence.grounding_events || 0],
-    ['retrievable', 'Retrievable', evidence.retrievals || 0],
-    ['maintained', 'Maintained', evidence.maintenance_successes || 0],
-  ];
-  $('learningStateMap').innerHTML = flow.map(([key, label, events], index) => `${index ? '<span class="state-connector" aria-hidden="true"></span>' : ''}<div class="state-node" data-state="${key}"><span>${label}</span><strong>${stages[key] || 0}</strong><small>${events} evidence events</small></div>`).join('');
-  $('adaptiveDecision').textContent = state.learningSummary?.adaptive_decision || '';
-  $('immersionTotal').textContent = `${Math.round(seconds / 360) / 10} total hours`;
-  $('outboxStatus').textContent = `${outbox.pending || 0} pending / ${outbox.created || 0} imported`;
-  $('retrievalTelemetry').innerHTML = [
-    ['Retention (30d)', pct(srs.retention_30d)], ['Lapse rate', pct(srs.lapse_rate_30d)],
-    ['Interval survival', pct(srs.interval_survival)], ['New-card survival', pct(srs.new_card_survival)],
-    ['Median response', srs.median_response_ms == null ? 'No data' : `${(srs.median_response_ms / 1000).toFixed(1)}s`],
-    ['Again / Hard', `${srs.again_30d || 0} / ${srs.hard_30d || 0}`],
-  ].map(([label, value]) => `<div><span>${label}</span><strong>${value}</strong></div>`).join('');
-  if (causal.skipped) {
-    $('causalStatus').innerHTML = `<strong>Analysis waiting</strong><span>Last run skipped: ${escapeHtml((causal.skip_reason || 'resource guard').replaceAll('_', ' '))}. Player policy remains unchanged.</span>`;
-  } else if (causal.experiment) {
-    const primer = causal.primer || {}, control = causal.control || {}, gate = causal.gate || {};
-    $('causalStatus').innerHTML = `<div><span>Primer outcomes</span><strong>${primer.successes || 0} / ${primer.total || 0}</strong></div><div><span>Control outcomes</span><strong>${control.successes || 0} / ${control.total || 0}</strong></div><div><span>Estimated effect</span><strong>${gate.effect == null ? 'Waiting' : `${Math.round(gate.effect * 100)} points`}</strong></div><div><span>Evidence gate</span><strong>${gate.supported ? 'Supported' : 'Not reached'}</strong></div>`;
-  } else {
-    $('causalStatus').innerHTML = '<strong>Waiting for randomized outcomes</strong><span>No causal claim is made from ordinary review telemetry.</span>';
-  }
-
-  const goalMinutes = Number(settings().daily_goal_minutes || 60);
-  const goalPercent = Math.min(100, todaySeconds / Math.max(60, goalMinutes * 60) * 100);
-  const days = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(); d.setDate(d.getDate() - i);
-    const mins = Math.round((p.immersion_days?.[dateKey(d)] || 0) / 60);
-    days.push(`<div class="day-bar"><span style="height:${Math.min(100, mins / Math.max(1, goalMinutes) * 100)}%"></span><small>${d.toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 2)}</small></div>`);
-  }
-  $('learningGoal').innerHTML = `<div class="goal-head"><strong>${Math.round(todaySeconds / 60)} / ${goalMinutes} min</strong><span>${Math.round(goalPercent)}% of daily goal</span></div>
-    <div class="goal-track"><span style="width:${goalPercent}%"></span></div><div class="week-bars">${days.join('')}</div>`;
-
-  const modes = Object.entries(p.immersion_modes || {}).sort((a, b) => b[1] - a[1]);
-  $('learningModes').innerHTML = modes.map(([mode, value]) => `<span class="mode-chip"><strong>${Math.round(value / 60)}m</strong> ${escapeHtml(mode.replaceAll('_', ' '))}</span>`).join('') || '<span class="fineprint">Playback modes appear after active viewing.</span>';
-
-  const filter = ($('wordFilter')?.value || '').trim().toLowerCase();
-  const stage = $('wordStageFilter')?.value || 'all';
-  const visibleWords = words
-    .filter(w => (stage === 'all' || w.status === stage) && (!filter || `${w.lemma} ${w.reading} ${w.pos}`.toLowerCase().includes(filter)))
-    .sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
-  const wordList = $('wordProgressList');
+  const wordList = $('recentVocabulary');
   wordList.innerHTML = '';
-  visibleWords.slice(0, 300).forEach(word => {
+  (summary.recent_vocabulary || []).forEach(word => {
     const row = document.createElement('div');
-    row.className = 'learning-evidence-row';
-    const signals = [word.possible_encounters || 0, word.noticed || 0, word.grounding_events || 0, word.retrievals || 0, word.maintenance_successes || 0];
-    const maxSignal = Math.max(1, ...signals);
-    row.innerHTML = `<div class="evidence-word"><strong>${escapeHtml(word.lemma)}${word.reading ? ` <span class="word-reading">${escapeHtml(word.reading)}</span>` : ''}</strong><span class="hchip ${['maintained', 'declared_known'].includes(word.status) ? 'ok' : word.status === 'ignored' ? 'bad' : 'warn'}">${escapeHtml((word.status || 'encountered').replaceAll('_', ' '))}</span></div>
-      <div class="evidence-signals">${signals.map((value, index) => `<span title="${['Encounters', 'Notices', 'Grounding', 'Retrievals', 'Maintenance'][index]}: ${value}"><i style="width:${Math.max(value ? 8 : 0, value / maxSignal * 100)}%"></i><b>${value}</b></span>`).join('')}</div>
-      <div class="stack-actions"><button class="text-btn" data-status="declared_known">Known</button><button class="text-btn" data-status="grounded">Grounded</button><button class="text-btn" data-status="ignored">Ignore</button></div>`;
+    row.className = 'vocabulary-row';
+    row.innerHTML = `<div><strong>${escapeHtml(word.lemma)}${word.reading ? ` <span class="word-reading">${escapeHtml(word.reading)}</span>` : ''}</strong><span>${escapeHtml(word.title || word.video || 'Recent immersion')}</span></div>
+      <span class="evidence-category">${escapeHtml(word.category || 'Seen')}</span><div class="stack-actions"><button class="text-btn" data-status="declared_known">Known</button><button class="text-btn" data-status="ignored">Ignore</button></div>`;
     row.querySelectorAll('[data-status]').forEach(btn => btn.onclick = () => updateWordStatus(word, btn.dataset.status));
     wordList.appendChild(row);
   });
-  if (!visibleWords.length) wordList.innerHTML = '<div class="empty">Words appear here as Japanese cues are watched or looked up.</div>';
+  if (!(summary.recent_vocabulary || []).length) wordList.innerHTML = '<div class="empty">Words appear after Japanese cues are watched, looked up, or mined.</div>';
 
   const episodeList = $('episodeProgressList');
-  episodeList.innerHTML = progress.sort((a, b) => (b[1].updated || 0) - (a[1].updated || 0)).slice(0, 100).map(([video, item]) => {
+  episodeList.innerHTML = (summary.recent_episodes || []).slice(0, 10).map(item => {
     const percent = item.duration ? Math.min(100, Math.round(item.time / item.duration * 100)) : 0;
     const episodeCode = `${item.season ? `S${String(item.season).padStart(2, '0')}` : ''}${item.episode ? `E${String(item.episode).padStart(2, '0')}` : ''}`;
-    return `<div class="stack-row"><strong>${escapeHtml(item.title || video)} ${escapeHtml(episodeCode)}</strong>
+    return `<div class="stack-row"><strong>${escapeHtml(item.title || item.video)} ${escapeHtml(episodeCode)}</strong>
       <span>${percent}% • ${fmtClock(item.time || 0)} / ${fmtClock(item.duration || 0)}</span><div class="episode-meter"><span style="width:${percent}%"></span></div></div>`;
   }).join('') || '<div class="empty">Episode progress appears after playback.</div>';
+  const weekly = summary.weekly_immersion || [];
+  $('immersionTotal').textContent = `${Math.round(weekly.reduce((total, day) => total + day.seconds, 0) / 60)} active minutes`;
+  $('learningWeek').innerHTML = `<div class="week-bars">${weekly.map(day => {
+    const mins = Math.round(day.seconds / 60);
+    return `<div class="day-bar"><span style="height:${Math.min(100, mins / Math.max(1, goalMinutes) * 100)}%"></span><small>${new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 2)}</small></div>`;
+  }).join('')}</div>`;
+
+  const anki = summary.anki || {};
+  const outbox = anki.outbox || {};
+  $('outboxStatus').textContent = `${outbox.pending || 0} pending · ${outbox.created || 0} imported`;
+  const queryWarning = anki.connected && anki.query_matches === 0 ? `<div class="action-error">Telemetry search ${escapeHtml(anki.telemetry_query || 'tag:AnimePi')} matches no recent cards.</div>` : '';
+  $('learningAnki').innerHTML = `<div class="anki-summary"><div><strong>${anki.connected ? 'Connected' : 'Not connected'}</strong><span>${anki.last_sync ? `Last sync ${new Date(anki.last_sync * 1000).toLocaleString()}` : 'Desktop bridge unavailable'}</span></div><div><strong>${anki.due || 0}</strong><span>reviews due</span></div><div><strong>${(outbox.pending || 0) + (outbox.retry || 0)}</strong><span>waiting</span></div><div><strong>${(outbox.blocked || 0) + (outbox.failed || 0)}</strong><span>blocked</span></div></div>${anki.configuration_error ? `<div class="action-error">${escapeHtml(anki.configuration_error)}</div>` : ''}${queryWarning}`;
   $('cardLog').innerHTML = cards.slice().reverse().map(c => {
     const text = c.word?.lemma || c.cue?.text || 'Card';
     const title = c.source?.title || c.title || '';
@@ -3007,9 +3022,9 @@ function hydrateSettings() {
   $('settingAnkiOutbox').checked = !!flags.anki_outbox;
   $('settingAnkiTelemetry').checked = !!flags.anki_telemetry;
   $('settingAciShadow').checked = !!flags.aci_shadow;
-  state.learningMode = s.learning_mode === 'focus' ? 'focus' : 'flow';
-  $('flowModeBtn').classList.toggle('active', state.learningMode === 'flow');
-  $('focusModeBtn').classList.toggle('active', state.learningMode === 'focus');
+  state.learningMode = ['study', 'focus'].includes(s.learning_mode) ? 'study' : 'watch';
+  $('watchModeBtn').classList.toggle('active', state.learningMode === 'watch');
+  $('studyModeBtn').classList.toggle('active', state.learningMode === 'study');
   $('settingFurigana').checked = s.furigana !== false;
   $('settingPitchColor').checked = s.pitch_color !== false;
   $('settingWordLookup').checked = s.word_lookup !== false;
@@ -3423,20 +3438,17 @@ function wireEvents() {
   };
   $('subSelect2').onchange = () => {
     state.secondaryKey = $('subSelect2').value;
-    const offsets = profile().subtitle_offsets || {};
-    state.secondaryOffsetMs = Number(offsets[secondaryOffsetKey(state.selectedEpisode?.video || '', state.secondaryKey)] || 0);
-    updateSyncReadout();
     if (state.selectedEpisode) loadPlayerSubs(state.selectedEpisode);
   };
-  $('captionToggle').onclick = () => setCaptions(!state.captionsOn);
   const setLearningMode = async mode => {
     state.learningMode = mode;
-    $('flowModeBtn').classList.toggle('active', mode === 'flow');
-    $('focusModeBtn').classList.toggle('active', mode === 'focus');
+    state.studyPausedCue = -1;
+    $('watchModeBtn').classList.toggle('active', mode === 'watch');
+    $('studyModeBtn').classList.toggle('active', mode === 'study');
     await post('/api/settings', { learning_mode: mode }).catch(() => {});
   };
-  $('flowModeBtn').onclick = () => setLearningMode('flow');
-  $('focusModeBtn').onclick = () => setLearningMode('focus');
+  $('watchModeBtn').onclick = () => setLearningMode('watch');
+  $('studyModeBtn').onclick = () => setLearningMode('study');
   document.querySelectorAll('[data-echo]').forEach(button => {
     button.onclick = () => answerEcho(button.dataset.echo);
   });
@@ -3446,27 +3458,41 @@ function wireEvents() {
     finishEpisodeLearning(0);
   };
   wirePlayer();
-  $('rewindBtn').onclick = () => $('player').currentTime = Math.max(0, $('player').currentTime - 5);
-  $('repeatBtn').onclick = () => {
+  const seekCue = index => {
+    const cue = state.cues[index];
+    if (!cue) return;
+    state.studyPausedCue = -1;
+    $('player').currentTime = Math.max(0, cue.start + 0.01);
+    $('player').play().catch(() => {});
+  };
+  $('previousCueBtn').onclick = () => seekCue(Math.max(0, state.activeCue - 1));
+  $('repeatBtn').onclick = () => seekCue(state.activeCue);
+  $('nextCueBtn').onclick = () => seekCue(Math.min(state.cues.length - 1, state.activeCue + 1));
+  $('autoNextBtn').checked = state.autoNext || !!settings().auto_next;
+  $('autoNextBtn').onchange = () => { state.autoNext = $('autoNextBtn').checked; };
+  $('subtitleStatusBtn').onclick = () => {
+    renderSubtitleStatus();
+    $('subtitleSyncDialog').showModal();
+  };
+  $('closeSubtitleSyncBtn').onclick = () => $('subtitleSyncDialog').close();
+  $('autoSyncBtn').onclick = () => queueSubtitleSync().catch(error => showToast(error.message));
+  $('recomputeSyncBtn').onclick = async () => {
+    const track = selectedSyncTrack();
+    if (!track?.sync_id) return;
+    await post('/api/subtitle-sync/recompute', { sync_id: track.sync_id });
+    await pollSubtitleSync(true);
+  };
+  $('syncMinusBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/adjustment', { nudge_ms: -100 }).catch(error => showToast(error.message));
+  $('syncPlusBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/adjustment', { nudge_ms: 100 }).catch(error => showToast(error.message));
+  $('undoSyncBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/undo').catch(error => showToast(error.message));
+  $('resetSyncBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/reset').catch(error => showToast(error.message));
+  $('matchCueBtn').onclick = () => {
     const cue = state.cues[state.activeCue];
-    if (cue) {
-      $('player').currentTime = Math.max(0, cue.start + state.runtimeOffsetMs / 1000 + .01);
-      $('player').play();
-    }
-  };
-  $('autoNextBtn').onclick = () => {
-    state.autoNext = !state.autoNext;
-    $('autoNextBtn').classList.toggle('active', state.autoNext);
-  };
-  $('autoSyncBtn').onclick = async () => {
-    await queueSubtitleSync().catch(error => showToast(error.message));
-  };
-  $('syncMinusBtn').onclick = () => { state.runtimeOffsetMs -= 250; updateSyncReadout(); };
-  $('syncPlusBtn').onclick = () => { state.runtimeOffsetMs += 250; updateSyncReadout(); };
-  $('saveEpisodeSyncBtn').onclick = async () => {
-    await post('/api/subtitle-offset', { video: state.selectedEpisode.video, offset_ms: state.runtimeOffsetMs });
-    showToast('Episode subtitle sync saved.');
-    await loadState();
+    if (!cue) return;
+    mutateTrackTiming('/api/subtitle-sync/anchor', {
+      cue_id: `${state.primaryKey}:${state.activeCue}`,
+      subtitle_ms: Math.round(cue.start * 1000), video_ms: Math.round($('player').currentTime * 1000),
+    }).catch(error => showToast(error.message));
   };
   $('ankiCueBtn').onclick = () => createAnkiCard().catch(e => showToast(e.message));
   $('player').addEventListener('timeupdate', updateCue);
@@ -3573,8 +3599,6 @@ function wireEvents() {
     await loadState();
     renderLearning();
   };
-  $('wordFilter').oninput = renderLearning;
-  $('wordStageFilter').onchange = renderLearning;
   $('authForm').onsubmit = submitAuth;
   $('authModeBtn').onclick = () => showAuthGate(($('authForm').dataset.mode || 'login') !== 'register');
   $('logoutBtn').onclick = async () => {

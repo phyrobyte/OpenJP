@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260716-playback-sync-5">
+  <link rel="stylesheet" href="/static/styles.css?v=20260717-sync-study-1">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -147,21 +147,25 @@
               <p id="nowPath"></p>
               <div class="chips" id="nowSubs"></div>
             </div>
-            <div class="panel study-controls">
-              <div class="learning-mode" role="group" aria-label="Learning mode">
-                <button class="toggle active" id="flowModeBtn">Flow</button>
-                <button class="toggle" id="focusModeBtn">Focus</button>
+            <div class="player-tools">
+              <div class="learning-mode" role="group" aria-label="Playback mode">
+                <button class="toggle active" id="watchModeBtn">Watch</button>
+                <button class="toggle" id="studyModeBtn">Study</button>
               </div>
-              <button class="toggle active" id="captionToggle">Captions</button>
-              <button class="toggle" id="repeatBtn">Repeat cue</button>
-              <button class="toggle" id="rewindBtn">Back 5s</button>
-              <button class="toggle" id="autoNextBtn">Auto Next</button>
-              <button class="toggle" id="autoSyncBtn">Auto sync</button>
-              <button class="toggle" id="syncMinusBtn">−250ms</button>
-              <button class="toggle" id="syncPlusBtn">+250ms</button>
-              <button class="toggle" id="saveEpisodeSyncBtn">Save sync</button>
-              <button class="toggle" id="ankiCueBtn">Create Anki</button>
-              <a class="text-btn" id="openVideo" target="_blank" rel="noreferrer">Open video</a>
+              <div class="cue-actions" id="cueActions" hidden>
+                <button class="icon-text-btn" id="previousCueBtn" title="Previous cue" aria-label="Previous cue">Previous</button>
+                <button class="icon-text-btn" id="repeatBtn" title="Replay cue" aria-label="Replay cue">Replay</button>
+                <button class="icon-text-btn" id="nextCueBtn" title="Next cue" aria-label="Next cue">Next</button>
+                <button class="icon-text-btn primary" id="ankiCueBtn">Create Anki</button>
+              </div>
+              <div class="player-tool-tail">
+                <button class="sync-status-btn" id="subtitleStatusBtn" type="button"><span class="sync-dot"></span><span id="subtitleStatusLabel">Subtitle timing</span></button>
+                <details class="episode-menu">
+                  <summary aria-label="Episode actions" title="Episode actions">More</summary>
+                  <label class="checkline"><input id="autoNextBtn" type="checkbox"> Auto next</label>
+                  <a id="openVideo" target="_blank" rel="noreferrer">Open source video</a>
+                </details>
+              </div>
             </div>
           </div>
           <aside class="panel transcript">
@@ -172,7 +176,6 @@
                 <label class="sub-pick">Secondary<select id="subSelect2" class="filter"></select></label>
               </div>
             </div>
-            <div class="sync-readout" id="syncReadout">Sync: 0ms</div>
             <div id="transcriptBody"></div>
           </aside>
         </div>
@@ -298,46 +301,20 @@
       </section>
 
       <section id="learningView" class="view">
-        <div class="learning-dashboard">
-          <header class="learning-header">
-            <div><h1>Learning map</h1><p>Evidence from immersion, retrieval, and Anki maintenance.</p></div>
-            <div class="button-row"><button class="text-btn" id="markSessionBtn">Log 25 min</button></div>
-          </header>
-          <div id="learningStats" class="learning-kpis"></div>
-          <section class="panel page-panel learning-flow-panel">
-            <div class="panel-title"><h2>Memory state flow</h2><span class="fineprint" id="adaptiveDecision"></span></div>
-            <div id="learningStateMap" class="learning-state-map"></div>
+        <div class="learning-dashboard useful-learning">
+          <header class="learning-header"><div><h1>Learning</h1><p>Your next useful actions and recent evidence.</p></div><button class="text-btn" id="markSessionBtn">Log 25 min</button></header>
+          <section class="learning-band today-band">
+            <div class="panel-title"><h2>Today</h2><span class="fineprint" id="todayLearningNote"></span></div>
+            <div id="learningToday" class="today-learning"></div>
+          </section>
+          <section class="learning-band">
+            <div class="panel-title"><h2>Recent Vocabulary</h2><div class="learning-tools"><input class="filter" id="knownWordInput" placeholder="Mark a word known"><button class="text-btn" id="addWordBtn">Add</button></div></div>
+            <div id="recentVocabulary" class="recent-vocabulary"></div>
           </section>
           <div class="learning-dashboard-grid">
-            <section class="panel page-panel">
-              <div class="panel-title"><h2>Immersion signal</h2><span class="fineprint" id="immersionTotal"></span></div>
-              <div id="learningGoal" class="learning-goal"></div>
-              <div id="learningModes" class="mode-breakdown"></div>
-            </section>
-            <section class="panel page-panel">
-              <div class="panel-title"><h2>Retrieval telemetry</h2><span class="fineprint">Anki bridge</span></div>
-              <div id="retrievalTelemetry" class="telemetry-list"></div>
-            </section>
+            <section class="learning-band"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal"></span></div><div id="learningWeek"></div><div id="episodeProgressList" class="stack-list"></div></section>
+            <section class="learning-band"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus"></span></div><div id="learningAnki" class="anki-action-state"></div><div id="cardLog" class="stack-list"></div></section>
           </div>
-          <section class="panel page-panel learning-evidence-panel">
-            <div class="panel-title"><h2>Vocabulary evidence</h2><button class="text-btn" id="addWordBtn">Mark known</button></div>
-            <div class="learning-tools">
-              <input class="filter" id="knownWordInput" placeholder="Mark a word known manually">
-              <input class="filter" id="wordFilter" placeholder="Filter tracked words...">
-              <select class="filter" id="wordStageFilter">
-                <option value="all">All states</option><option value="maintained">Maintained</option><option value="retrievable">Retrievable</option><option value="grounded">Grounded</option><option value="noticed">Noticed</option><option value="encountered">Encountered</option><option value="declared_known">Declared known</option><option value="ignored">Ignored</option>
-              </select>
-            </div>
-            <div id="wordProgressList" class="learning-evidence-list"></div>
-          </section>
-          <div class="learning-dashboard-grid">
-            <section class="panel page-panel"><div class="panel-title"><h2>Episode activity</h2><span class="fineprint">Per account</span></div><div id="episodeProgressList" class="stack-list"></div></section>
-            <section class="panel page-panel"><div class="panel-title"><h2>Anki outbox</h2><span class="fineprint" id="outboxStatus"></span></div><div id="cardLog" class="stack-list"></div></section>
-          </div>
-          <section class="panel page-panel">
-            <div class="panel-title"><h2>Causal research</h2><span class="fineprint">Shadow mode only</span></div>
-            <div id="causalStatus" class="causal-status"></div>
-          </section>
         </div>
       </section>
 
@@ -443,10 +420,10 @@
                 <button class="text-btn danger" id="deleteTelemetryBtn" type="button">Delete review telemetry</button>
               </div>
               <div class="form-grid">
-                <label class="checkline"><input id="settingLearningInterventions" type="checkbox"> Enable primers and scene echoes</label>
+                <label class="checkline" hidden><input id="settingLearningInterventions" type="checkbox"> Enable primers and scene echoes</label>
                 <label class="checkline"><input id="settingAnkiOutbox" type="checkbox"> Enable desktop bridge card queue</label>
                 <label class="checkline"><input id="settingAnkiTelemetry" type="checkbox"> Accept review telemetry</label>
-                <label class="checkline"><input id="settingAciShadow" type="checkbox"> Enable shadow causal assignments</label>
+                <label class="checkline" hidden><input id="settingAciShadow" type="checkbox"> Enable shadow causal assignments</label>
               </div>
               <div class="form-grid">
                 <label>Deck<select id="settingAnkiDeck"><option>AnimePi Immersion</option></select></label>
@@ -547,6 +524,25 @@
       </div>
     </dialog>
 
+    <dialog id="subtitleSyncDialog" class="sync-dialog">
+      <div class="learning-dialog-head"><div><h2>Subtitle timing</h2><p class="fineprint" id="subtitleSyncSummary">Raw subtitle timing is active.</p></div><button class="dict-close" id="closeSubtitleSyncBtn" aria-label="Close">Close</button></div>
+      <div id="subtitleTrackStatus" class="subtitle-track-status"></div>
+      <div class="sync-calibration">
+        <div><strong id="selectedTrackTiming">Selected track</strong><span class="fineprint" id="selectedTrackMetrics"></span></div>
+        <div class="button-row">
+          <button class="text-btn" id="syncMinusBtn" type="button">-100 ms</button>
+          <button class="text-btn" id="matchCueBtn" type="button">Match cue to now</button>
+          <button class="text-btn" id="syncPlusBtn" type="button">+100 ms</button>
+        </div>
+        <div class="button-row">
+          <button class="text-btn primary" id="autoSyncBtn" type="button">Analyze</button>
+          <button class="text-btn" id="recomputeSyncBtn" type="button">Recompute</button>
+          <button class="text-btn" id="undoSyncBtn" type="button">Undo</button>
+          <button class="text-btn danger" id="resetSyncBtn" type="button">Reset</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="watchTogetherDialog" class="watch-dialog">
       <div class="learning-dialog-head"><div><h2>Watch together</h2><p class="fineprint" id="watchEpisodeLabel">Choose an episode first.</p></div><button class="dict-close" id="closeWatchTogetherBtn" aria-label="Close">Close</button></div>
       <section id="watchRoomSetup">
@@ -584,6 +580,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260716-dictionary-1"></script>
+  <script type="module" src="/static/app.js?v=20260717-sync-study-1"></script>
 </body>
 </html>

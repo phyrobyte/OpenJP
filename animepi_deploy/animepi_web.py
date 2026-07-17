@@ -606,7 +606,9 @@ def sidecar_subs(lib, video_rel):
         key = marker[2] if generated else marker[1]
         grouped.setdefault(key, []).append((cand, generated))
     def rank(path):
-        order = {".vtt": 0, ".srt": 1, ".ass": 2, ".ssa": 3}
+        # Keep rich source metadata for sync-v2 classification; the subtitle
+        # endpoint still renders a browser-safe VTT revision on demand.
+        order = {".ass": 0, ".ssa": 1, ".srt": 2, ".vtt": 3}
         candidate, generated = path
         return (generated, order.get(candidate.suffix.lower(), 9), -candidate.stat().st_mtime_ns)
     selected = {}

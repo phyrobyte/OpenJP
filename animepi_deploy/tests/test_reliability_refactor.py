@@ -166,5 +166,19 @@ class AnkiContractTests(unittest.TestCase):
         self.assertEqual(result["status"], "blocked")
 
 
+class WebVisualContractTests(unittest.TestCase):
+    def test_reformed_surfaces_keep_the_original_component_language(self):
+        web_root = Path(__file__).resolve().parents[1] / "web"
+        index = (web_root / "index.html").read_text(encoding="utf-8")
+        styles = (web_root / "styles.css").read_text(encoding="utf-8")
+
+        self.assertIn('class="panel study-controls player-tools"', index)
+        self.assertIn('class="learning-dialog sync-dialog"', index)
+        learning_view = index.split('<section id="learningView"', 1)[1].split('<section id="settingsView"', 1)[0]
+        self.assertEqual(learning_view.count('class="panel page-panel'), 4)
+        self.assertNotIn('class="learning-band', learning_view)
+        self.assertIn(".subtitle-track-row.selected { border-color: var(--pink); }", styles)
+
+
 if __name__ == "__main__":
     unittest.main()

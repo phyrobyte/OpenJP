@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260717-learning-speed-1">
+  <link rel="stylesheet" href="/static/styles.css?v=20260717-ui-restore-1">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -147,19 +147,19 @@
               <p id="nowPath"></p>
               <div class="chips" id="nowSubs"></div>
             </div>
-            <div class="player-tools">
+            <div class="panel study-controls player-tools">
               <div class="learning-mode" role="group" aria-label="Playback mode">
                 <button class="toggle active" id="watchModeBtn">Watch</button>
                 <button class="toggle" id="studyModeBtn">Study</button>
               </div>
               <div class="cue-actions" id="cueActions" hidden>
-                <button class="icon-text-btn" id="previousCueBtn" title="Previous cue" aria-label="Previous cue">Previous</button>
-                <button class="icon-text-btn" id="repeatBtn" title="Replay cue" aria-label="Replay cue">Replay</button>
-                <button class="icon-text-btn" id="nextCueBtn" title="Next cue" aria-label="Next cue">Next</button>
-                <button class="icon-text-btn primary" id="ankiCueBtn">Create Anki</button>
+                <button class="toggle icon-text-btn" id="previousCueBtn" title="Previous cue" aria-label="Previous cue">Previous</button>
+                <button class="toggle icon-text-btn" id="repeatBtn" title="Replay cue" aria-label="Replay cue">Replay</button>
+                <button class="toggle icon-text-btn" id="nextCueBtn" title="Next cue" aria-label="Next cue">Next</button>
+                <button class="toggle icon-text-btn primary" id="ankiCueBtn">Create Anki</button>
               </div>
               <div class="player-tool-tail">
-                <button class="sync-status-btn" id="subtitleStatusBtn" type="button"><span class="sync-dot"></span><span id="subtitleStatusLabel">Subtitle timing</span></button>
+                <button class="toggle sync-status-btn" id="subtitleStatusBtn" type="button"><span class="sync-dot"></span><span id="subtitleStatusLabel">Subtitle timing</span></button>
                 <details class="episode-menu">
                   <summary aria-label="Episode actions" title="Episode actions">More</summary>
                   <label class="checkline"><input id="autoNextBtn" type="checkbox"> Auto next</label>
@@ -303,17 +303,17 @@
       <section id="learningView" class="view">
         <div class="learning-dashboard useful-learning">
           <header class="learning-header"><div><h1>Learning</h1><p>Your next useful actions and recent evidence.</p></div><button class="text-btn" id="markSessionBtn">Log 25 min</button></header>
-          <section class="learning-band today-band">
+          <section class="panel page-panel today-band">
             <div class="panel-title"><h2>Today</h2><span class="fineprint" id="todayLearningNote">Loading active time...</span></div>
             <div id="learningToday" class="today-learning"><div class="empty">Loading today's immersion...</div></div>
           </section>
-          <section class="learning-band">
+          <section class="panel page-panel">
             <div class="panel-title"><h2>Recent Vocabulary</h2><div class="learning-tools"><input class="filter" id="knownWordInput" placeholder="Mark a word known"><button class="text-btn" id="addWordBtn">Add</button></div></div>
             <div id="recentVocabulary" class="recent-vocabulary"><div class="empty">Loading recent vocabulary...</div></div>
           </section>
           <div class="learning-dashboard-grid">
-            <section class="learning-band"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal">Loading...</span></div><div id="learningWeek"><div class="empty">Loading weekly immersion...</div></div><div id="episodeProgressList" class="stack-list"></div></section>
-            <section class="learning-band"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus">Loading...</span></div><div id="learningAnki" class="anki-action-state"><div class="empty">Loading Anki status...</div></div><div id="cardLog" class="stack-list"></div></section>
+            <section class="panel page-panel"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal">Loading...</span></div><div id="learningWeek"><div class="empty">Loading weekly immersion...</div></div><div id="episodeProgressList" class="stack-list"></div></section>
+            <section class="panel page-panel"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus">Loading...</span></div><div id="learningAnki" class="anki-action-state"><div class="empty">Loading Anki status...</div></div><div id="cardLog" class="stack-list"></div></section>
           </div>
         </div>
       </section>
@@ -524,7 +524,7 @@
       </div>
     </dialog>
 
-    <dialog id="subtitleSyncDialog" class="sync-dialog">
+    <dialog id="subtitleSyncDialog" class="learning-dialog sync-dialog">
       <div class="learning-dialog-head"><div><h2>Subtitle timing</h2><p class="fineprint" id="subtitleSyncSummary">Raw subtitle timing is active.</p></div><button class="dict-close" id="closeSubtitleSyncBtn" aria-label="Close">Close</button></div>
       <div id="subtitleTrackStatus" class="subtitle-track-status"></div>
       <div class="sync-calibration">
@@ -580,6 +580,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260717-learning-speed-1"></script>
+  <script type="module" src="/static/app.js?v=20260717-ui-restore-1"></script>
 </body>
 </html>

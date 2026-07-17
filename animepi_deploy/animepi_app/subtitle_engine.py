@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 import uuid
@@ -287,7 +288,46 @@ def _detect_audio_language(video, source, analysis, repository, policy):
         wav.unlink(missing_ok=True)
 
 
-def _run_whisper(binary, model, vad_model, wav, output_base, translate=False, threads=3):
+def _run_with_thermal_control(command, max_temp, resume_temp, timeout):
+    process = subprocess.Popen(command)
+    started = time.monotonic()
+    stopped = False
+    try:
+        while process.poll() is None:
+            if time.monotonic() - started > timeout:
+                raise subprocess.TimeoutExpired(command, timeout)
+            temperature = cpu_temperature_c()
+            if temperature is not None and temperature >= max_temp:
+                process.send_signal(signal.SIGSTOP)
+                stopped = True
+                while process.poll() is None:
+                    temperature = cpu_temperature_c()
+                    if temperature is None or temperature <= resume_temp:
+                        break
+                    if time.monotonic() - started > timeout:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    time.sleep(5)
+                if process.poll() is None:
+                    process.send_signal(signal.SIGCONT)
+                    stopped = False
+            time.sleep(2)
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+    except Exception:
+        if stopped and process.poll() is None:
+            process.send_signal(signal.SIGCONT)
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        raise
+
+
+def _run_whisper(binary, model, vad_model, wav, output_base, translate=False, threads=3,
+                 max_temp=78, resume_temp=70):
     command = [
         "/usr/bin/nice", "-n", "15", str(binary), "--model", str(model), "--file", str(wav),
         "--language", "ja", "--output-json-full", "--split-on-word", "--output-file", str(output_base),
@@ -295,7 +335,7 @@ def _run_whisper(binary, model, vad_model, wav, output_base, translate=False, th
     ]
     if translate:
         command.append("--translate")
-    subprocess.run(command, check=True, timeout=3 * 3600)
+    _run_with_thermal_control(command, float(max_temp), float(resume_temp), 3 * 3600)
     # whisper.cpp appends the selected output extension; it does not replace an
     # existing suffix (our temporary basename ends in a random UUID).
     path = Path(f"{output_base}.json")
@@ -352,6 +392,8 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
                     policy.get("vad_model", "/home/pi/animepi/models/ggml-silero-v6.2.0.bin"),
                     wav, temporary_base, translate=str(language).startswith("en"),
                     threads=int(policy.get("threads", 3)),
+                    max_temp=float(policy.get("max_temp_c", 78)),
+                    resume_temp=float(policy.get("resume_temp_c", 70)),
                 )
                 payload = {"start_ms": start * 1000, "segments": _segments_from_whisper(raw, start * 1000)}
                 _atomic_json(chunk_path, payload)

@@ -2,6 +2,7 @@ import json
 import tempfile
 import time
 import unittest
+import signal
 from pathlib import Path
 from unittest import mock
 
@@ -9,6 +10,7 @@ from animepi_app.storage import Database
 from animepi_app.subtitle_engine import (
     _cleanup_temporary_files,
     _merge_segments,
+    _run_with_thermal_control,
     _run_whisper,
     _stabilize_segments_with_vad,
     lexical_correspondence,
@@ -123,13 +125,44 @@ class AlignmentV2Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output_base = Path(tmp) / "whisper_ja_0000.randomuuid"
 
+            class CompleteProcess:
+                returncode = 0
+
+                def poll(self):
+                    return 0
+
             def write_whisper_output(*_args, **_kwargs):
                 Path(f"{output_base}.json").write_text('{"transcription":[]}', encoding="utf-8")
+                return CompleteProcess()
 
-            with mock.patch("animepi_app.subtitle_engine.subprocess.run", side_effect=write_whisper_output):
+            with mock.patch("animepi_app.subtitle_engine.subprocess.Popen", side_effect=write_whisper_output):
                 payload = _run_whisper("whisper", "model", "vad", "audio.wav", output_base)
 
         self.assertEqual(payload, {"transcription": []})
+
+    def test_active_whisper_chunk_pauses_and_resumes_at_thermal_limit(self):
+        class Process:
+            returncode = 0
+
+            def __init__(self):
+                self.polls = iter((None, None, None, None, None, 0))
+                self.signals = []
+
+            def poll(self):
+                return next(self.polls, 0)
+
+            def send_signal(self, value):
+                self.signals.append(value)
+
+        process = Process()
+        temperatures = iter((79, 75, 69, 65))
+        with mock.patch("animepi_app.subtitle_engine.subprocess.Popen", return_value=process), \
+                mock.patch("animepi_app.subtitle_engine.cpu_temperature_c",
+                           side_effect=lambda: next(temperatures, 65)), \
+                mock.patch("animepi_app.subtitle_engine.time.sleep"):
+            _run_with_thermal_control(["whisper"], 78, 70, 60)
+
+        self.assertEqual(process.signals, [signal.SIGSTOP, signal.SIGCONT])
 
     def test_vad_stabilizes_long_silence_and_filtered_word_clock(self):
         segments = [{

@@ -6,7 +6,13 @@ from pathlib import Path
 from unittest import mock
 
 from animepi_app.storage import Database
-from animepi_app.subtitle_engine import _merge_segments, _run_whisper, lexical_correspondence
+from animepi_app.subtitle_engine import (
+    _cleanup_temporary_files,
+    _merge_segments,
+    _run_whisper,
+    _stabilize_segments_with_vad,
+    lexical_correspondence,
+)
 from animepi_app.subtitles import (
     Anchor,
     Cue,
@@ -124,6 +130,37 @@ class AlignmentV2Tests(unittest.TestCase):
                 payload = _run_whisper("whisper", "model", "vad", "audio.wav", output_base)
 
         self.assertEqual(payload, {"transcription": []})
+
+    def test_vad_stabilizes_long_silence_and_filtered_word_clock(self):
+        segments = [{
+            "start_ms": 44_730, "end_ms": 258_430, "text": "dialogue",
+            "words": [
+                {"text": "[_BEG_]", "start_ms": 8400, "end_ms": 8400},
+                {"text": "dia", "start_ms": 8400, "end_ms": 9000},
+                {"text": "logue", "start_ms": 9000, "end_ms": 10_000},
+            ],
+        }]
+        vad = [{"start_ms": 44_190, "end_ms": 44_730}, {"start_ms": 256_550, "end_ms": 258_430}]
+
+        stabilized = _stabilize_segments_with_vad(segments, vad)[0]
+
+        self.assertEqual((stabilized["start_ms"], stabilized["end_ms"]), (256_550, 258_430))
+        self.assertEqual([word["text"] for word in stabilized["words"]], ["dia", "logue"])
+        self.assertEqual(stabilized["words"][0]["start_ms"], 256_550)
+        self.assertEqual(stabilized["words"][-1]["end_ms"], 258_430)
+
+    def test_interrupted_analysis_cleanup_preserves_completed_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("audio_0000.uuid.wav", "whisper_ja_0000.uuid.json", "ja_0000.json", "vad.json"):
+                (root / name).write_text("data", encoding="utf-8")
+
+            _cleanup_temporary_files(root)
+
+            self.assertFalse((root / "audio_0000.uuid.wav").exists())
+            self.assertFalse((root / "whisper_ja_0000.uuid.json").exists())
+            self.assertTrue((root / "ja_0000.json").exists())
+            self.assertTrue((root / "vad.json").exists())
 
 
 class PersistenceAndCorrectionTests(unittest.TestCase):

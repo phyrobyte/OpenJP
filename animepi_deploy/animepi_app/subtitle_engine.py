@@ -88,6 +88,58 @@ def _merge_segments(chunks):
     return merged
 
 
+def _stabilize_segments_with_vad(segments, vad_segments):
+    """Map VAD-filtered Whisper timestamps back onto the episode clock."""
+    speech = sorted(vad_segments or [], key=lambda item: item["start_ms"])
+    stabilized = []
+    for source in segments:
+        segment = dict(source)
+        start = int(segment["start_ms"])
+        end = max(start + 1, int(segment["end_ms"]))
+        if end - start > 35_000 and speech:
+            # With whisper.cpp VAD, a post-silence segment may start at the end
+            # of the prior utterance and end at the real utterance. Prefer the
+            # speech window touching the trailing boundary in that case.
+            trailing = [item for item in speech if abs(int(item["end_ms"]) - end) <= 1200]
+            leading = [item for item in speech if abs(int(item["start_ms"]) - start) <= 1200]
+            if trailing:
+                chosen = min(trailing, key=lambda item: abs(int(item["end_ms"]) - end))
+                start, end = int(chosen["start_ms"]), int(chosen["end_ms"])
+            elif leading:
+                chosen = min(leading, key=lambda item: abs(int(item["start_ms"]) - start))
+                start, end = int(chosen["start_ms"]), int(chosen["end_ms"])
+        segment["start_ms"], segment["end_ms"] = start, max(start + 1, end)
+
+        words = [
+            dict(word) for word in segment.get("words") or []
+            if word.get("text") and not re.fullmatch(r"\[_[^]]+_\]", str(word["text"]).strip())
+        ]
+        if words:
+            raw_start = min(int(word["start_ms"]) for word in words)
+            raw_end = max(int(word["end_ms"]) for word in words)
+            raw_span = max(1, raw_end - raw_start)
+            scale = (segment["end_ms"] - segment["start_ms"]) / raw_span
+            for word in words:
+                word["start_ms"] = int(round(
+                    segment["start_ms"] + (int(word["start_ms"]) - raw_start) * scale
+                ))
+                word["end_ms"] = int(round(
+                    segment["start_ms"] + (int(word["end_ms"]) - raw_start) * scale
+                ))
+                word["start_ms"] = max(segment["start_ms"], min(segment["end_ms"], word["start_ms"]))
+                word["end_ms"] = max(word["start_ms"] + 1, min(segment["end_ms"], word["end_ms"]))
+        segment["words"] = words
+        stabilized.append(segment)
+    return stabilized
+
+
+def _cleanup_temporary_files(cache_dir):
+    cache_dir = Path(cache_dir)
+    for pattern in ("audio_*.wav", "whisper_*.json", "vad.*.wav", "language.*.wav"):
+        for path in cache_dir.glob(pattern):
+            path.unlink(missing_ok=True)
+
+
 class AudioAnalysisRepository:
     def __init__(self, database, cache_root):
         self.database = database
@@ -258,9 +310,15 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
     repository = AudioAnalysisRepository(database, cache_root)
     analysis = repository.get_or_create(source, audio_fingerprint)
     cache_dir = Path(analysis["cache_dir"])
+    _cleanup_temporary_files(cache_dir)
     output_path = cache_dir / ("en.json" if str(language).startswith("en") else "ja.json")
     cached = _read_json(output_path)
     if cached and cached.get("segments"):
+        if cached.get("timing") != "vad-stabilized-v1":
+            vad = _read_json(cache_dir / "vad.json", {}).get("segments") or []
+            cached["segments"] = _stabilize_segments_with_vad(cached["segments"], vad)
+            cached["timing"] = "vad-stabilized-v1"
+            _atomic_json(output_path, cached)
         return analysis, cached["segments"]
 
     detected = _detect_audio_language(video, source, analysis, repository, policy)
@@ -268,7 +326,7 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
         raise AudioLanguageMismatch(
             f"Selected audio was detected as {detected['language']} ({detected['probability']:.0%}), not Japanese."
         )
-    _run_vad(video, source, analysis, repository, policy, progress)
+    vad_segments = _run_vad(video, source, analysis, repository, policy, progress)
 
     duration = max(1, int(float(source["probe"].get("duration") or 0)))
     starts = [start for start in range(0, duration, CHUNK_SECONDS - OVERLAP_SECONDS)
@@ -308,8 +366,11 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
         if progress:
             progress(stage, fraction, eta, analysis["id"])
 
-    merged = _merge_segments(completed)
-    _atomic_json(output_path, {"engine": ENGINE_VERSION, "language": language, "segments": merged})
+    merged = _stabilize_segments_with_vad(_merge_segments(completed), vad_segments)
+    _atomic_json(output_path, {
+        "engine": ENGINE_VERSION, "timing": "vad-stabilized-v1",
+        "language": language, "segments": merged,
+    })
     path_name = "en_path" if str(language).startswith("en") else "ja_path"
     repository.update(analysis["id"], "ready", 1.0, 0, **{path_name: output_path})
     return analysis, merged

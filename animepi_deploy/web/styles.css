@@ -1435,6 +1435,7 @@ body.theater-open { overflow: hidden; }
   display: flex;
   align-items: center;
   gap: 10px;
+  overflow: visible;
 }
 .player-tools .learning-mode { flex: 0 0 auto; }
 .cue-actions { display: flex; gap: 10px; align-items: center; min-width: 0; }
@@ -1454,13 +1455,14 @@ body.theater-open { overflow: hidden; }
 .episode-menu summary { list-style: none; cursor: pointer; min-height: 42px; padding: 0 14px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: #111217; }
 .episode-menu summary::-webkit-details-marker { display: none; }
 .episode-menu[open] { z-index: 20; }
-.episode-menu[open]::after {
-  content: ""; position: absolute; right: 0; top: 40px; width: 190px; height: 92px;
-  border: 1px solid var(--line); background: var(--surface); box-shadow: 0 12px 28px rgba(0,0,0,.35);
+.episode-menu-popover {
+  position: absolute; z-index: 1; right: 0; bottom: calc(100% + 8px); width: 190px;
+  display: grid; gap: 4px; padding: 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); box-shadow: 0 12px 28px rgba(0,0,0,.45);
 }
-.episode-menu > :not(summary) { position: absolute; z-index: 1; right: 12px; width: 162px; white-space: nowrap; }
-.episode-menu > label { top: 52px; }
-.episode-menu > a { top: 91px; color: var(--text); text-decoration: none; }
+.episode-menu-popover > label, .episode-menu-popover > a { min-height: 38px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; white-space: nowrap; }
+.episode-menu-popover > a { color: var(--text); text-decoration: none; }
+.episode-menu-popover > label:hover, .episode-menu-popover > a:hover { background: var(--surface-3); }
 
 .sync-dialog { max-height: min(78vh, 720px); }
 .subtitle-track-status { display: grid; gap: 10px; margin: 16px 0; }

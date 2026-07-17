@@ -174,10 +174,13 @@ class WebVisualContractTests(unittest.TestCase):
 
         self.assertIn('class="panel study-controls player-tools"', index)
         self.assertIn('class="learning-dialog sync-dialog"', index)
+        self.assertIn('class="episode-menu-popover"', index)
         learning_view = index.split('<section id="learningView"', 1)[1].split('<section id="settingsView"', 1)[0]
         self.assertEqual(learning_view.count('class="panel page-panel'), 4)
         self.assertNotIn('class="learning-band', learning_view)
         self.assertIn(".subtitle-track-row.selected { border-color: var(--pink); }", styles)
+        self.assertIn("overflow: visible;", styles.split(".player-tools {", 1)[1].split("}", 1)[0])
+        self.assertIn("bottom: calc(100% + 8px)", styles)
 
 
 if __name__ == "__main__":

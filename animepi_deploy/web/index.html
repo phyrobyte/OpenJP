@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260717-ui-restore-1">
+  <link rel="stylesheet" href="/static/styles.css?v=20260717-more-menu-2">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -162,8 +162,10 @@
                 <button class="toggle sync-status-btn" id="subtitleStatusBtn" type="button"><span class="sync-dot"></span><span id="subtitleStatusLabel">Subtitle timing</span></button>
                 <details class="episode-menu">
                   <summary aria-label="Episode actions" title="Episode actions">More</summary>
-                  <label class="checkline"><input id="autoNextBtn" type="checkbox"> Auto next</label>
-                  <a id="openVideo" target="_blank" rel="noreferrer">Open source video</a>
+                  <div class="episode-menu-popover">
+                    <label class="checkline"><input id="autoNextBtn" type="checkbox"> Auto next</label>
+                    <a id="openVideo" target="_blank" rel="noreferrer">Open source video</a>
+                  </div>
                 </details>
               </div>
             </div>
@@ -580,6 +582,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260717-ui-restore-1"></script>
+  <script type="module" src="/static/app.js?v=20260717-more-menu-2"></script>
 </body>
 </html>

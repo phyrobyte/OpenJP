@@ -3,9 +3,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from animepi_app.storage import Database
-from animepi_app.subtitle_engine import _merge_segments, lexical_correspondence
+from animepi_app.subtitle_engine import _merge_segments, _run_whisper, lexical_correspondence
 from animepi_app.subtitles import (
     Anchor,
     Cue,
@@ -111,6 +112,18 @@ class AlignmentV2Tests(unittest.TestCase):
              {"start_ms": 297_000, "end_ms": 299_000, "text": "next", "words": []}],
         ]
         self.assertEqual([item["text"] for item in _merge_segments(chunks)], ["same", "next"])
+
+    def test_whisper_json_extension_is_appended_to_uuid_basename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output_base = Path(tmp) / "whisper_ja_0000.randomuuid"
+
+            def write_whisper_output(*_args, **_kwargs):
+                Path(f"{output_base}.json").write_text('{"transcription":[]}', encoding="utf-8")
+
+            with mock.patch("animepi_app.subtitle_engine.subprocess.run", side_effect=write_whisper_output):
+                payload = _run_whisper("whisper", "model", "vad", "audio.wav", output_base)
+
+        self.assertEqual(payload, {"transcription": []})
 
 
 class PersistenceAndCorrectionTests(unittest.TestCase):

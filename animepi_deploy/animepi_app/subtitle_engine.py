@@ -244,7 +244,9 @@ def _run_whisper(binary, model, vad_model, wav, output_base, translate=False, th
     if translate:
         command.append("--translate")
     subprocess.run(command, check=True, timeout=3 * 3600)
-    path = output_base.with_suffix(".json")
+    # whisper.cpp appends the selected output extension; it does not replace an
+    # existing suffix (our temporary basename ends in a random UUID).
+    path = Path(f"{output_base}.json")
     if not path.is_file():
         raise RuntimeError("Whisper did not produce timestamped JSON output")
     return _read_json(path, {})
@@ -297,7 +299,7 @@ def analyze_audio(database, source, video, audio_fingerprint, language, policy, 
                 _atomic_json(chunk_path, payload)
             finally:
                 wav.unlink(missing_ok=True)
-                temporary_base.with_suffix(".json").unlink(missing_ok=True)
+                Path(f"{temporary_base}.json").unlink(missing_ok=True)
         completed.append(payload.get("segments") or [])
         fraction = (index + 1) / len(starts)
         elapsed = time.monotonic() - started

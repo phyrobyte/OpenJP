@@ -838,7 +838,6 @@ label.full textarea {
   overflow: auto;
   padding: 18px;
 }
-#playerView[data-subtitle-mode="overlay"] .player-shell { grid-template-columns: minmax(0, 1fr); }
 body.theater-open { overflow: hidden; }
 #playerView.sidecar-theater {
   position: fixed;

@@ -191,6 +191,8 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn("cacheRecentProgress();", app)
         self.assertIn("async function advanceOnboarding", app)
         self.assertIn("/api/onboarding/", app)
+        self.assertIn("document.querySelector('.transcript').hidden = false;", app)
+        self.assertNotIn('#playerView[data-subtitle-mode="overlay"] .player-shell', styles)
 
 
 if __name__ == "__main__":

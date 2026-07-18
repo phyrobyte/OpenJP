@@ -1939,7 +1939,10 @@ function subtitleShowsSidecar() {
 function applySubtitlePlacement() {
   const mode = subtitlePresentation();
   $('playerView').dataset.subtitleMode = mode;
-  document.querySelector('.transcript').hidden = !subtitleShowsSidecar();
+  // The normal player always keeps the transcript workspace visible so track
+  // selection and cue navigation are never lost. This setting only determines
+  // how subtitles are presented after entering fullscreen.
+  document.querySelector('.transcript').hidden = false;
 }
 
 /* ----- Watch together ---------------------------------------------------- */

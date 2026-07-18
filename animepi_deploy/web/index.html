@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260717-onboarding-2">
+  <link rel="stylesheet" href="/static/styles.css?v=20260718-sidecar-1">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -360,7 +360,7 @@
               <section class="onboarding-page" data-onboarding-page="subtitles" hidden>
                 <p class="onboarding-lead">Set how Japanese and secondary subtitles appear during playback.</p>
                 <div class="form-grid onboarding-form">
-                  <label>Subtitle location<select id="onboardingSubtitleMode"><option value="sidecar">Transcript beside player</option><option value="overlay">Overlay on video</option><option value="both">Overlay and transcript</option></select></label>
+                  <label>Fullscreen subtitles<select id="onboardingSubtitleMode"><option value="sidecar">Sidecar transcript</option><option value="overlay">Video overlay</option><option value="both">Overlay and sidecar</option></select></label>
                   <label>Subtitle scale<input id="onboardingSubtitleScale" type="number" min="0.7" max="1.8" step="0.05"></label>
                   <label class="checkline"><input id="onboardingFurigana" type="checkbox"> Show furigana over kanji</label>
                   <label class="checkline"><input id="onboardingWordLookup" type="checkbox"> Enable popup dictionary</label>
@@ -439,7 +439,7 @@
             <section class="settings-page" id="settings-subtitles">
               <h1>Subtitles</h1>
               <div class="form-grid">
-                <label>Subtitle location<select id="settingSubtitleMode"><option value="sidecar">Sidecar only</option><option value="overlay">Player only</option><option value="both">Player and sidecar</option></select></label>
+                <label>Fullscreen subtitles<select id="settingSubtitleMode"><option value="sidecar">Sidecar transcript</option><option value="overlay">Video overlay</option><option value="both">Overlay and sidecar</option></select></label>
                 <label>Default subtitle<select id="settingDefaultSub"><option value="ja">Japanese first</option><option value="en">English first</option><option value="any">Any available</option></select></label>
                 <label>Subtitle scale<input id="settingSubtitleScale" type="number" min="0.7" max="1.8" step="0.05"></label>
                 <label>Platform sync offset ms<input id="settingGlobalOffset" type="number" step="50"></label>
@@ -667,6 +667,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260717-onboarding-2"></script>
+  <script type="module" src="/static/app.js?v=20260718-sidecar-1"></script>
 </body>
 </html>

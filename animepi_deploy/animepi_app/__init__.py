@@ -1,3 +1,3 @@
 """AnimePi domain services shared by the CLI, web app, and workers."""
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

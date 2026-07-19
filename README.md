@@ -54,7 +54,7 @@ python animepi.py manifest
 python animepi_web.py --config ./animepi.config.json
 ```
 
-For Raspberry Pi deployment and rollback details, see [`animepi_deploy/ARCHITECTURE.md`](animepi_deploy/ARCHITECTURE.md). Releases are activated through a versioned directory and `/home/pi/animepi/current` symlink.
+Raspberry Pi deployment and rollback are covered in the [beginner megathread](docs/BEGINNER_MEGATHREAD.md). Releases are activated through a versioned directory and `/home/pi/animepi/current` symlink.
 
 ## Anki Add-On
 

@@ -7,6 +7,8 @@
 
 AnimePi is a private Raspberry Pi anime library system with a local web player, non-destructive browser renditions, audio-grounded subtitle synchronization, acquisition automation, learning telemetry, and an Anki desktop bridge.
 
+New to Raspberry Pi or self-hosting? Start with the [AnimePi Complete Beginner Megathread](docs/BEGINNER_MEGATHREAD.md). It covers prerequisites, first installation, every command, normal player use, subtitle syncing, Anki, troubleshooting, backups, updates, and rollback.
+
 ## What It Does
 
 - Tracks configured anime series and can poll Nyaa/Jimaku metadata sources.

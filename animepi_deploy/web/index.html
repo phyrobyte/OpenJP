@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260802-subsync-1">
+  <link rel="stylesheet" href="/static/styles.css?v=20260802-subsync-2">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -603,17 +603,9 @@
       <div class="learning-dialog-head"><div><h2>Subtitle timing</h2><p class="fineprint" id="subtitleSyncSummary">Raw subtitle timing is active.</p></div><button class="dict-close" id="closeSubtitleSyncBtn" aria-label="Close">Close</button></div>
       <div id="subtitleTrackStatus" class="subtitle-track-status"></div>
       <div class="sync-calibration">
-        <div><strong id="selectedTrackTiming">Selected track</strong><span class="fineprint" id="selectedTrackMetrics"></span></div>
         <div class="button-row">
-          <button class="text-btn" id="syncMinusBtn" type="button">-100 ms</button>
-          <button class="text-btn" id="matchCueBtn" type="button">Match cue to now</button>
-          <button class="text-btn" id="syncPlusBtn" type="button">+100 ms</button>
-        </div>
-        <div class="button-row">
-          <button class="text-btn primary" id="autoSyncBtn" type="button">Analyze</button>
-          <button class="text-btn" id="recomputeSyncBtn" type="button">Recompute</button>
-          <button class="text-btn" id="undoSyncBtn" type="button">Undo</button>
-          <button class="text-btn danger" id="resetSyncBtn" type="button">Reset</button>
+          <button class="text-btn primary" id="autoSyncBtn" type="button">Analyze loaded tracks</button>
+          <button class="text-btn" id="prepareSyncBtn" type="button">Prepare next episodes</button>
         </div>
       </div>
     </dialog>
@@ -655,6 +647,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260802-subsync-1"></script>
+  <script type="module" src="/static/app.js?v=20260802-subsync-2"></script>
 </body>
 </html>

@@ -1551,4 +1551,32 @@ body.theater-open { overflow: hidden; }
 
 
 /* Accept/revert control on a review-state subtitle alignment. */
-.subtitle-track-row .sync-accept { justify-self: start; margin-top: 6px; font-size: .82rem; padding: 4px 10px; }
+
+
+/* --- per-track subtitle timing cards --------------------------------- */
+/* Every track carries its own controls: when the Japanese track aligns and
+   the English one does not, both must be adjustable independently. */
+.subtitle-track-card {
+  display: grid; gap: 8px; padding: 14px; border: 1px solid var(--line);
+  border-radius: 8px; background: #20232b; border-left-width: 3px;
+}
+.subtitle-track-card.ok { border-left-color: var(--green); }
+.subtitle-track-card.warn { border-left-color: #f0b429; }
+.subtitle-track-card.bad { border-left-color: var(--red); }
+.subtitle-track-card.busy { border-left-color: var(--blue); }
+.subtitle-track-card .track-head { display: flex; align-items: baseline; gap: 10px; }
+.subtitle-track-card .track-head strong { font-size: 1rem; letter-spacing: .04em; }
+.subtitle-track-card .track-head .fineprint { overflow-wrap: anywhere; }
+.subtitle-track-card .track-state { font-size: .92rem; }
+.subtitle-track-card.ok .track-state { color: var(--green); }
+.subtitle-track-card.warn .track-state { color: #f0b429; }
+.subtitle-track-card.bad .track-state { color: var(--red); }
+.subtitle-track-card .track-quality { color: var(--muted); }
+.subtitle-track-card .track-offset,
+.subtitle-track-card .track-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.subtitle-track-card .track-offset .text-btn,
+.subtitle-track-card .track-actions .text-btn { font-size: .82rem; padding: 5px 10px; }
+.subtitle-track-card .offset-value {
+  font-variant-numeric: tabular-nums; color: var(--soft); font-size: .84rem;
+  min-width: 84px; text-align: center;
+}

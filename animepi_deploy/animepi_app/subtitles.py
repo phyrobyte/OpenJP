@@ -482,6 +482,62 @@ def fit_transform(anchors, subtitle_duration_ms, cue_count=0):
                          len(inliers), round(coverage, 4), round(median, 3), auto_apply, round(p95, 3))
 
 
+def align_to_reference(target_cues, reference_video_ms, search_ms=90_000, tolerance_ms=400):
+    """Derive anchors that place `target_cues` onto an already-aligned track.
+
+    Used to carry a good alignment across to a track the engine could not
+    align on its own. English subtitles are matched against a Whisper
+    *translation* of Japanese audio, which is far weaker evidence than the
+    Japanese transcript, so the English track frequently fails while the
+    Japanese one succeeds on the same episode.
+
+    Both tracks describe the same dialogue, so instead of assuming they share
+    a timeline origin (they often do not -- different releases, different
+    offsets) this cross-correlates cue onsets: it searches for the shift that
+    lands the most target cues near a reference cue, then returns the matched
+    pairs as anchors so slope and drift are captured too.
+    """
+    starts = sorted(float(cue.start_ms) for cue in target_cues if cue.alignable)
+    reference = sorted(float(value) for value in reference_video_ms)
+    if len(starts) < 4 or len(reference) < 4:
+        return []
+
+    def matches_for(shift):
+        pairs, index = [], 0
+        for start in starts:
+            shifted = start + shift
+            while index + 1 < len(reference) and reference[index + 1] < shifted - tolerance_ms:
+                index += 1
+            best, best_gap = None, tolerance_ms + 1
+            for candidate in reference[max(0, index - 2):index + 3]:
+                gap = abs(candidate - shifted)
+                if gap < best_gap:
+                    best, best_gap = candidate, gap
+            if best is not None:
+                pairs.append((start, best))
+        return pairs
+
+    # Coarse sweep, then refine around the winner.
+    best_shift, best_count = 0.0, -1
+    for shift in range(-search_ms, search_ms + 1, 250):
+        count = len(matches_for(float(shift)))
+        if count > best_count:
+            best_shift, best_count = float(shift), count
+    for shift in range(int(best_shift) - 250, int(best_shift) + 251, 25):
+        count = len(matches_for(float(shift)))
+        if count > best_count:
+            best_shift, best_count = float(shift), count
+
+    pairs = matches_for(best_shift)
+    # Require a real correspondence, not a handful of coincidences.
+    if len(pairs) < max(8, len(starts) * 0.25):
+        return []
+    # Thin to a manageable set of anchors spread across the episode.
+    step = max(1, len(pairs) // 24)
+    return [{"subtitle_ms": subtitle, "video_ms": video}
+            for subtitle, video in pairs[::step]]
+
+
 def apply_profile_correction(value, adjustment):
     adjustment = adjustment or {}
     anchors = sorted(

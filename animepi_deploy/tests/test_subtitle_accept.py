@@ -90,3 +90,59 @@ class AcceptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Cue:
+    """Minimal stand-in for the parsed-cue shape align_to_reference reads."""
+    def __init__(self, start_ms, alignable=True):
+        self.start_ms = start_ms
+        self.alignable = alignable
+
+
+class AlignToReferenceTests(unittest.TestCase):
+    """Carrying a good track's alignment onto one the engine could not align."""
+
+    def _cues(self, starts):
+        return [Cue(s) for s in starts]
+
+    def test_recovers_a_constant_offset(self):
+        from animepi_app.subtitles import align_to_reference
+        base = [1000 + i * 4000 for i in range(40)]
+        target = self._cues(base)
+        reference = [t + 2500 for t in base]          # reference sits 2.5s later
+        anchors = align_to_reference(target, reference)
+        self.assertTrue(anchors)
+        for a in anchors:
+            self.assertAlmostEqual(a["video_ms"] - a["subtitle_ms"], 2500, delta=60)
+
+    def test_recovers_offset_plus_drift(self):
+        from animepi_app.subtitles import align_to_reference
+        base = [1000 + i * 4000 for i in range(40)]
+        target = self._cues(base)
+        # 1.5s late and running 0.2% slow -- the classic framerate drift case.
+        reference = [t * 1.002 + 1500 for t in base]
+        anchors = align_to_reference(target, reference)
+        self.assertTrue(anchors)
+        first, last = anchors[0], anchors[-1]
+        self.assertGreater(
+            last["video_ms"] - last["subtitle_ms"],
+            first["video_ms"] - first["subtitle_ms"],
+        )
+
+    def test_unrelated_tracks_produce_nothing(self):
+        from animepi_app.subtitles import align_to_reference
+        target = self._cues([1000 + i * 4000 for i in range(40)])
+        # Reference from different media: no consistent correspondence.
+        reference = [i * 977 + 137 for i in range(40)]
+        anchors = align_to_reference(target, reference, search_ms=5000)
+        self.assertEqual(anchors, [])
+
+    def test_too_few_cues_is_refused(self):
+        from animepi_app.subtitles import align_to_reference
+        self.assertEqual(align_to_reference(self._cues([1000, 2000]), [1000, 2000]), [])
+
+    def test_anchor_count_stays_bounded(self):
+        from animepi_app.subtitles import align_to_reference
+        base = [1000 + i * 1000 for i in range(400)]
+        anchors = align_to_reference(self._cues(base), [t + 500 for t in base])
+        self.assertLessEqual(len(anchors), 30)

@@ -35,7 +35,10 @@ from animepi_app.jobs import JobRepository
 from animepi_app.media import MediaRepository
 from animepi_app import srs
 from animepi_app.storage import repositories
-from animepi_app.subtitles import SubtitleRepository, parse_subtitle, render_vtt, transform_from_record
+from animepi_app.subtitles import (
+    SubtitleRepository, align_to_reference, parse_subtitle, render_vtt,
+    transform_from_record,
+)
 
 DEFAULT_CONFIG = os.environ.get("ANIMEPI_CONFIG", "/home/pi/animepi/animepi.config.json")
 APP_DIR = Path(os.environ.get("ANIMEPI_APP_DIR") or (Path(__file__).resolve().parent / "web"))
@@ -1801,6 +1804,8 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.mutate_subtitle_adjustment("reset")
             elif path == "/api/subtitle-sync/undo":
                 self.mutate_subtitle_adjustment("undo")
+            elif path == "/api/subtitle-sync/borrow":
+                self.borrow_subtitle_alignment()
             elif path == "/api/subtitle-sync/prepare":
                 self.prepare_subtitle_syncs()
             elif path == "/api/subtitle-sync/accept":
@@ -2304,6 +2309,65 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         else:
             result = syncs.save_adjustment(profile_id, source["id"], track_id, 0, [])
         self.send_json(self.subtitle_mutation_response(source, track_id, result))
+
+    def borrow_subtitle_alignment(self):
+        """Carry an aligned track's timing across to one that could not align.
+
+        Stored as this track's manual adjustment rather than as a fake engine
+        result, so it is clearly the viewer's override, is per-profile, and can
+        be undone with the existing undo path.
+        """
+        body = self.read_json_body()
+        video = str(body.get("video") or "")
+        target_path = str(body.get("path") or "")
+        reference_track_id = str(body.get("from_track_id") or "")
+        if not video or not target_path or not reference_track_id:
+            raise ValueError("video, path and from_track_id are required")
+
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        source = media.register_source(video)
+        syncs = SubtitleRepository(db)
+
+        reference = syncs.track(reference_track_id)
+        if not reference or reference["source_id"] != source["id"]:
+            raise KeyError("Reference subtitle track was not found for this episode")
+        reference_result = syncs.result(source["id"], reference_track_id)
+        if not reference_result or reference_result["status"] not in ("ready", "review"):
+            raise ValueError("The reference track has no usable alignment yet.")
+        reference_transform = transform_from_record(reference_result["transform"])
+        if not reference_transform:
+            raise ValueError("The reference track has no usable alignment yet.")
+
+        reference_cues = parse_subtitle(media.resolve(reference["relative_path"]))
+        reference_video_ms = [
+            reference_transform.apply(cue.start_ms) for cue in reference_cues if cue.alignable
+        ]
+
+        target_file = media.resolve(target_path)
+        if target_file.suffix.lower() not in SUB_EXTS:
+            raise ValueError("Unsupported subtitle format")
+        target_cues = parse_subtitle(target_file)
+        anchors = align_to_reference(target_cues, reference_video_ms)
+        if not anchors:
+            raise ValueError(
+                "These tracks do not line up closely enough to copy the timing. "
+                "Nudge the offset manually instead."
+            )
+
+        app_state = load_state(self.cfg)
+        profile_id = self.profile_id(app_state)
+        target_track = syncs.register_track(
+            source["id"], target_path,
+            str(body.get("language") or "").lower()[:12] or "und", target_file,
+        )
+        adjustment = syncs.save_adjustment(
+            profile_id, source["id"], target_track["id"], 0, anchors,
+        )
+        self.send_json({
+            "ok": True, "anchors": len(anchors), "adjustment": adjustment,
+            "status": syncs.episode_status(source["id"]),
+        })
 
     def prepare_subtitle_syncs(self):
         """Queue syncs for episodes about to be watched.

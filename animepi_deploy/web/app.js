@@ -1811,57 +1811,147 @@ function subtitleStageLabel(track) {
   return stage.replaceAll('_', ' ').replace(/^./, value => value.toUpperCase());
 }
 
+function trackFileName(track) {
+  return (track.relative_path || '').split('/').pop();
+}
+
+// Human explanation of what is actually happening to this track's timing, and
+// why. The engine only auto-applies when very confident, so "computed but not
+// applied" is a normal and common state that needs to be legible.
+function trackTimingState(track) {
+  const accepted = Boolean(track.accepted_at);
+  if (track.sync_status === 'ready') return { label: 'Engine timing applied', tone: 'ok' };
+  if (track.sync_status === 'review' && accepted) return { label: 'Engine timing applied (you accepted it)', tone: 'ok' };
+  if (track.sync_status === 'review') return { label: 'Alignment computed but not applied', tone: 'warn' };
+  if (track.sync_status === 'rejected') return { label: track.mismatch_reason || 'Could not align this track', tone: 'bad' };
+  if (track.sync_status === 'failed') return { label: track.error || 'Analysis failed', tone: 'bad' };
+  if (['queued', 'preflight', 'vad', 'transcribing_ja', 'translating_en', 'aligning'].includes(track.sync_status)) {
+    return { label: subtitleStageLabel(track), tone: 'busy' };
+  }
+  return { label: 'Raw timing (not analyzed)', tone: '' };
+}
+
+function trackQualityNote(track) {
+  if (!track.sync_id) return `${track.dialogue_count || 0} dialogue cues`;
+  const bits = [];
+  if (track.confidence != null) bits.push(`${Math.round(track.confidence * 100)}% confidence`);
+  if (track.coverage != null) bits.push(`${Math.round(track.coverage * 100)}% covered`);
+  if (track.median_residual_ms != null) bits.push(`±${Math.round(track.median_residual_ms)} ms`);
+  if (track.anchors) bits.push(`${track.anchors} anchors`);
+  return bits.join(' · ');
+}
+
+// Tracks whose alignment is good enough to lend to another track.
+function alignmentDonors(tracks, exclude) {
+  return tracks.filter(t => t.id !== exclude
+    && t.sync_id
+    && (t.sync_status === 'ready' || (t.sync_status === 'review')));
+}
+
 function renderSubtitleStatus() {
   const status = state.subtitleSync;
+  const tracks = status?.tracks || [];
   const selected = selectedSyncTrack();
-  const active = (status?.tracks || []).some(track => ['queued', 'preflight', 'vad', 'transcribing_ja', 'translating_en', 'aligning'].includes(track.sync_status));
+  const active = tracks.some(track => ['queued', 'preflight', 'vad', 'transcribing_ja', 'translating_en', 'aligning'].includes(track.sync_status));
   $('subtitleStatusLabel').textContent = selected ? subtitleStageLabel(selected) : 'Subtitle timing';
   $('subtitleStatusBtn').classList.toggle('working', active);
-  $('subtitleStatusBtn').classList.toggle('ready', selected?.sync_status === 'ready');
+  $('subtitleStatusBtn').classList.toggle('ready', selected?.sync_status === 'ready' || Boolean(selected?.accepted_at));
   $('subtitleSyncSummary').textContent = active
     ? `${Math.round(Number(status.progress || 0) * 100)}% complete${status.eta_seconds ? ` · about ${Math.ceil(status.eta_seconds / 60)} min remaining` : ''}`
-    : selected?.sync_status === 'ready' ? 'Validated transformed timing is active.'
-      : selected?.sync_status === 'review' ? 'Analysis needs review; raw timing remains active.'
-        : selected?.sync_status === 'rejected' ? selected.mismatch_reason || 'This track was rejected.'
-          : 'Raw subtitle timing is active.';
-  $('subtitleTrackStatus').innerHTML = (status?.tracks || []).map(track => {
-    const confidence = track.confidence ? `${Math.round(track.confidence * 100)}% confidence` : '';
-    const residual = track.median_residual_ms != null ? `median ${Math.round(track.median_residual_ms)} ms · p95 ${Math.round(track.p95_residual_ms || 0)} ms` : '';
-    const detail = track.mismatch_reason || track.error || [confidence, residual].filter(Boolean).join(' · ') || `${track.dialogue_count || 0} dialogue cues`;
-    const progress = ['ready', 'review', 'rejected', 'failed'].includes(track.sync_status) ? 100 : Math.round(Number(track.progress || 0) * 100);
-    // A "review" result is a computed alignment the engine was not confident
-    // enough to apply by itself. It is usually still much better than raw
-    // timing, so offer it rather than silently discarding the work.
-    const accepted = Boolean(track.accepted_at);
-    const action = track.sync_status === 'review'
-      ? `<button class="text-btn ${accepted ? '' : 'primary'} sync-accept" data-sync="${escapeHtml(track.sync_id)}" data-accepted="${accepted ? '1' : ''}">${accepted ? 'Revert to raw' : 'Use this timing'}</button>`
-      : '';
-    const appliedNote = track.sync_status === 'ready' ? 'applied automatically'
-      : accepted ? 'applied (you accepted it)'
-      : track.sync_status === 'review' ? 'computed, not applied'
-      : '';
-    return `<div class="subtitle-track-row ${track.relative_path === state.selectedEpisode?.subs?.[state.primaryKey] ? 'selected' : ''}">
-      <div><strong>${escapeHtml((track.language || 'und').toUpperCase())}</strong><span>${escapeHtml(subtitleStageLabel(track))}</span></div>
-      <div class="sync-progress"><span style="width:${progress}%"></span></div>
-      <small>${escapeHtml(detail)}${appliedNote ? ` · ${escapeHtml(appliedNote)}` : ''}</small>${action}</div>`;
-  }).join('') || '<div class="empty">Choose Analyze to inspect the selected subtitle tracks.</div>';
-  $('subtitleTrackStatus').querySelectorAll('.sync-accept').forEach(btn => {
-    btn.onclick = () => acceptSubtitleSync(btn.dataset.sync, !btn.dataset.accepted)
-      .catch(error => showToast(error.message));
+    : 'Each track is timed independently. Adjust any of them below.';
+
+  const inUse = new Set(Object.values(state.selectedEpisode?.subs || {}));
+  const shown = tracks.filter(track => inUse.has(track.relative_path));
+  const list = shown.length ? shown : tracks;
+
+  $('subtitleTrackStatus').innerHTML = list.map(track => {
+    const state_ = trackTimingState(track);
+    const busy = state_.tone === 'busy';
+    const progress = busy ? Math.round(Number(track.progress || 0) * 100) : 100;
+    const delta = Number(track.adjustment?.delta_ms || 0);
+    const anchorCount = (track.adjustment?.anchors || []).length;
+    const donors = alignmentDonors(list, track.id);
+
+    const actions = [];
+    if (track.sync_status === 'review') {
+      actions.push(`<button class="text-btn ${track.accepted_at ? '' : 'primary'}" data-act="accept" data-track="${track.id}" data-sync="${track.sync_id}" data-on="${track.accepted_at ? '' : '1'}">${track.accepted_at ? 'Revert to raw' : 'Use this timing'}</button>`);
+    }
+    if (!busy && donors.length && (track.sync_status === 'rejected' || track.sync_status === 'failed' || !track.sync_id)) {
+      const donor = donors[0];
+      actions.push(`<button class="text-btn primary" data-act="borrow" data-track="${track.id}" data-path="${escapeHtml(track.relative_path)}" data-lang="${escapeHtml(track.language || '')}" data-from="${donor.id}">Copy timing from ${escapeHtml((donor.language || 'other').toUpperCase())}</button>`);
+    }
+    if (!busy) {
+      actions.push(`<button class="text-btn" data-act="analyze" data-track="${track.id}" data-path="${escapeHtml(track.relative_path)}" data-lang="${escapeHtml(track.language || '')}">${track.sync_id ? 'Re-analyze' : 'Analyze'}</button>`);
+    }
+
+    return `<div class="subtitle-track-card ${state_.tone}">
+      <div class="track-head">
+        <strong>${escapeHtml((track.language || 'und').toUpperCase())}</strong>
+        <span class="fineprint">${escapeHtml(trackFileName(track))}</span>
+      </div>
+      <div class="track-state">${escapeHtml(state_.label)}</div>
+      <div class="fineprint track-quality">${escapeHtml(trackQualityNote(track))}</div>
+      ${busy ? `<div class="sync-progress"><span style="width:${progress}%"></span></div>` : ''}
+      <div class="track-offset">
+        <button class="text-btn" data-act="nudge" data-track="${track.id}" data-ms="-500">-0.5s</button>
+        <button class="text-btn" data-act="nudge" data-track="${track.id}" data-ms="-100">-0.1s</button>
+        <span class="offset-value">${delta >= 0 ? '+' : ''}${delta} ms${anchorCount ? ` · ${anchorCount} anchors` : ''}</span>
+        <button class="text-btn" data-act="nudge" data-track="${track.id}" data-ms="100">+0.1s</button>
+        <button class="text-btn" data-act="nudge" data-track="${track.id}" data-ms="500">+0.5s</button>
+        <button class="text-btn" data-act="match" data-track="${track.id}">Match cue to now</button>
+      </div>
+      <div class="track-actions">${actions.join('')}
+        <button class="text-btn" data-act="undo" data-track="${track.id}">Undo</button>
+        <button class="text-btn danger" data-act="reset" data-track="${track.id}">Reset</button>
+      </div>
+    </div>`;
+  }).join('') || '<div class="empty">No subtitle tracks are loaded for this episode.</div>';
+
+  $('subtitleTrackStatus').querySelectorAll('[data-act]').forEach(btn => {
+    btn.onclick = () => handleTrackAction(btn).catch(error => showToast(error.message));
   });
-  $('selectedTrackTiming').textContent = selected ? `${(selected.language || 'und').toUpperCase()} selected track` : 'Selected track';
-  const adjustment = selected?.adjustment || {};
-  const correction = `${Number(adjustment.delta_ms || 0) >= 0 ? '+' : ''}${Number(adjustment.delta_ms || 0)} ms · ${(adjustment.anchors || []).length} anchors`;
-  const timingState = !selected ? ''
-    : selected.sync_status === 'ready' ? 'Engine timing active'
-    : selected.accepted_at ? 'Engine timing active (accepted)'
-    : selected.sync_status === 'review' ? 'Engine timing computed but not applied'
-    : 'Raw engine timing';
-  $('selectedTrackMetrics').textContent = selected
-    ? `${timingState} · ${correction}`
-    : 'Manual corrections preview immediately';
-  $('recomputeSyncBtn').disabled = !selected?.sync_id;
-  $('matchCueBtn').disabled = !selected?.id || state.activeCue < 0;
+}
+
+async function handleTrackAction(btn) {
+  const ep = state.selectedEpisode;
+  if (!ep) return;
+  const trackId = btn.dataset.track;
+  const act = btn.dataset.act;
+  btn.disabled = true;
+  try {
+    if (act === 'nudge') {
+      await post('/api/subtitle-sync/adjustment', { video: ep.video, track_id: trackId, nudge_ms: Number(btn.dataset.ms) });
+    } else if (act === 'match') {
+      const cue = state.cues[state.activeCue];
+      if (!cue) return showToast('Play to a line first, then match it.');
+      await post('/api/subtitle-sync/anchor', {
+        video: ep.video, track_id: trackId,
+        cue_id: `${trackId}:${state.activeCue}`,
+        subtitle_ms: Math.round(cue.start * 1000),
+        video_ms: Math.round($('player').currentTime * 1000),
+      });
+    } else if (act === 'undo') {
+      await post('/api/subtitle-sync/undo', { video: ep.video, track_id: trackId });
+    } else if (act === 'reset') {
+      await post('/api/subtitle-sync/reset', { video: ep.video, track_id: trackId });
+    } else if (act === 'accept') {
+      await post('/api/subtitle-sync/accept', { sync_id: btn.dataset.sync, accepted: Boolean(btn.dataset.on) });
+    } else if (act === 'borrow') {
+      const result = await post('/api/subtitle-sync/borrow', {
+        video: ep.video, path: btn.dataset.path, language: btn.dataset.lang, from_track_id: btn.dataset.from,
+      });
+      showToast(`Copied timing using ${result.anchors} matched lines.`);
+    } else if (act === 'analyze') {
+      await post('/api/subtitle-sync/jobs', {
+        video: ep.video, tracks: [{ path: btn.dataset.path, language: btn.dataset.lang }],
+      });
+      showToast('Analysis queued. You can keep watching.');
+    }
+    await pollSubtitleSync(true);
+    await loadPlayerSubs(ep);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function pollSubtitleSync(force = false) {
@@ -1881,14 +1971,6 @@ async function pollSubtitleSync(force = false) {
   }
 }
 
-async function mutateTrackTiming(endpoint, payload = {}) {
-  const ep = state.selectedEpisode;
-  const track = selectedSyncTrack();
-  if (!ep || !track?.id) return showToast('Analyze or load this track first.');
-  await post(endpoint, { video: ep.video, track_id: track.id, ...payload });
-  await loadPlayerSubs(ep);
-  await pollSubtitleSync();
-}
 
 /* ----- Custom video player ------------------------------------------------ */
 
@@ -3668,24 +3750,9 @@ function wireEvents() {
   };
   $('closeSubtitleSyncBtn').onclick = () => $('subtitleSyncDialog').close();
   $('autoSyncBtn').onclick = () => queueSubtitleSync().catch(error => showToast(error.message));
-  $('recomputeSyncBtn').onclick = async () => {
-    const track = selectedSyncTrack();
-    if (!track?.sync_id) return;
-    await post('/api/subtitle-sync/recompute', { sync_id: track.sync_id });
-    await pollSubtitleSync(true);
-  };
-  $('syncMinusBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/adjustment', { nudge_ms: -100 }).catch(error => showToast(error.message));
-  $('syncPlusBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/adjustment', { nudge_ms: 100 }).catch(error => showToast(error.message));
-  $('undoSyncBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/undo').catch(error => showToast(error.message));
-  $('resetSyncBtn').onclick = () => mutateTrackTiming('/api/subtitle-sync/reset').catch(error => showToast(error.message));
-  $('matchCueBtn').onclick = () => {
-    const cue = state.cues[state.activeCue];
-    if (!cue) return;
-    mutateTrackTiming('/api/subtitle-sync/anchor', {
-      cue_id: `${state.primaryKey}:${state.activeCue}`,
-      subtitle_ms: Math.round(cue.start * 1000), video_ms: Math.round($('player').currentTime * 1000),
-    }).catch(error => showToast(error.message));
-  };
+  $('prepareSyncBtn').onclick = () => prepareUpcomingSyncs(state.selectedEpisode)
+    .then(() => showToast('Queued alignment for the next episodes.'))
+    .catch(error => showToast(error.message));
   $('mineCueBtn').onclick = () => mineCurrentCue().catch(e => showToast(e.message));
   $('player').addEventListener('timeupdate', updateCue);
   setInterval(saveProgress, 5000);

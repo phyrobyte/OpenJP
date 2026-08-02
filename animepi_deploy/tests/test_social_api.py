@@ -11,6 +11,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import animepi_social
+import animepi_learning
 import animepi_web
 
 
@@ -138,6 +139,28 @@ class SocialApiTests(unittest.TestCase):
         ).json()
         self.assertEqual(restarted["onboarding"]["current_step"], "learning")
         self.assertEqual(restarted["onboarding"]["completed_steps"], [])
+
+    def test_episode_plan_returns_normal_contextual_review_without_experiment_assignments(self):
+        cfg = {"library_dir": str(Path(self.temp.name))}
+        state = animepi_web.load_state(cfg)
+        profile = state["profiles"]["profile-host"]
+        animepi_learning.merge_word_events(profile, [{
+            "lemma": "見る", "reading": "みる", "pos": "動詞", "kind": "notice",
+            "sentence": "映画を見る。", "video": "show/episode.mp4", "title": "Show",
+        }])
+        animepi_web.save_state(cfg, state)
+
+        response = self.host.post(
+            self.url + "/api/learning/episode-plan",
+            json={"title": "Show", "video": "show/episode.mp4"},
+            timeout=3,
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        plan = response.json()
+        self.assertEqual(plan["primers"][0]["lemma"], "見る")
+        self.assertEqual(plan["echoes"][0]["lemma"], "見る")
+        self.assertNotIn("assignment", plan["primers"][0])
 
     def test_admin_can_create_account_and_validation_error_is_returned(self):
         invalid = self.host.post(

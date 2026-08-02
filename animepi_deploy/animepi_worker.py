@@ -41,8 +41,13 @@ def run_job(cfg, job, jobs, media):
         lock = None
     if kind == "media-rendition":
         try:
-            result = media.run(job["payload"]["rendition_id"])
             policy = cfg.get("media") or {}
+            result = media.run(
+                job["payload"]["rendition_id"],
+                threads=max(1, int(policy.get("interactive_threads", 3))),
+                max_temp_c=float(policy.get("max_temp_c", 78)),
+                resume_temp_c=float(policy.get("resume_temp_c", 70)),
+            )
             media.evict(
                 max_bytes=max(1, int(policy.get("rendition_cache_gb", 100))) * 1024 ** 3,
                 high_water_percent=max(50, min(95, int(policy.get("cache_high_water_percent", 80)))),
@@ -147,7 +152,7 @@ def run_job(cfg, job, jobs, media):
             jobs.complete(job["id"], "Artwork refreshed")
             return
         if task == "full-automation":
-            for command in ("watch", "extract-subs", "jimaku", "postprocess"):
+            for command in ("poll", "watch", "postprocess"):
                 path = os.path.join(os.path.dirname(__file__), ALLOWED_TASKS[command][0])
                 subprocess.run(["/usr/bin/python3", path, "--config", cfg["_path"], ALLOWED_TASKS[command][1]], check=True)
             jobs.complete(job["id"], "Full automation complete")

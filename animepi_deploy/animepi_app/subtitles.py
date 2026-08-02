@@ -7,8 +7,6 @@ import json
 import math
 import re
 import statistics
-import subprocess
-import tempfile
 import time
 import unicodedata
 import uuid
@@ -484,22 +482,6 @@ def fit_transform(anchors, subtitle_duration_ms, cue_count=0):
                          len(inliers), round(coverage, 4), round(median, 3), auto_apply, round(p95, 3))
 
 
-def anchors_from_primary(primary_cues, secondary_cues, primary_transform):
-    if not primary_cues or not secondary_cues:
-        return []
-    count = min(len(primary_cues), len(secondary_cues), 120)
-    anchors = []
-    for index in range(count):
-        primary_index = round(index * (len(primary_cues) - 1) / max(1, count - 1))
-        secondary_index = round(index * (len(secondary_cues) - 1) / max(1, count - 1))
-        anchors.append(Anchor(
-            secondary_cues[secondary_index].midpoint_ms,
-            primary_transform.apply(primary_cues[primary_index].midpoint_ms),
-            0.75,
-        ))
-    return anchors
-
-
 def apply_profile_correction(value, adjustment):
     adjustment = adjustment or {}
     anchors = sorted(
@@ -569,32 +551,6 @@ def transform_from_record(value):
         float(value.get("median_residual_ms", math.inf)), bool(value.get("auto_apply", False)),
         float(value.get("p95_residual_ms", math.inf)), str(value.get("mismatch_reason") or ""),
     )
-
-
-def whisper_segments(video, binary, model, vad_model, audio_index=None):
-    with tempfile.TemporaryDirectory(prefix="animepi-sync-") as tmp:
-        audio = Path(tmp) / "audio.wav"
-        output = Path(tmp) / "result"
-        mapping = f"0:{audio_index}" if audio_index is not None else "0:a:0"
-        subprocess.run([
-            "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(video), "-map", mapping,
-            "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio),
-        ], check=True, timeout=3600)
-        subprocess.run([
-            str(binary), "--model", str(model), "--file", str(audio), "--language", "ja",
-            "--output-json", "--output-file", str(output), "--vad", "--vad-model", str(vad_model),
-            "--no-prints",
-        ], check=True, timeout=12 * 3600)
-        payload = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-    result = []
-    for item in payload.get("transcription", payload.get("segments", [])):
-        offsets = item.get("offsets") or {}
-        result.append({
-            "text": item.get("text", ""),
-            "start_ms": int(offsets.get("from", item.get("t0", 0) * 10)),
-            "end_ms": int(offsets.get("to", item.get("t1", 0) * 10)),
-        })
-    return result
 
 
 class SubtitleRepository:
@@ -749,20 +705,6 @@ class SubtitleRepository:
                 (int(time.time()), sync_id),
             )
         return self.sync(sync_id)
-
-    def ready_language(self, source_id, language):
-        with self.database.connect() as conn:
-            row = conn.execute(
-                """SELECT s.*,t.relative_path,t.language FROM subtitle_sync s
-                   JOIN subtitle_tracks t ON t.id=s.track_id
-                   WHERE s.source_id=? AND t.language=? AND s.status IN ('ready','review')
-                   ORDER BY s.confidence DESC,s.updated_at DESC LIMIT 1""",
-                (source_id, language),
-            ).fetchone()
-        value = dict(row) if row else None
-        if value:
-            value["transform"] = json.loads(value["transform"] or "{}")
-        return value
 
     def adjustment(self, profile_id, source_id, track_id=None):
         track_id = track_id or ""

@@ -1,5 +1,5 @@
 [Unit]
-Description=AnimePi verified media conversion worker
+Description=AnimePi browser rendition and media cache worker
 After=animepi.service mnt-hdd.mount
 RequiresMountsFor=/mnt/hdd
 

@@ -148,21 +148,16 @@ class AccountSecurityTests(unittest.TestCase):
         self.assertNotIn("auth_sessions", public)
         self.assertEqual(list(public["profiles"]), ["default"])
 
-    def test_public_state_strips_bridge_secrets_and_review_history(self):
+    def test_public_state_strips_review_history_and_evidence(self):
         state = animepi_web.default_state()
         profile = state["profiles"]["default"]
         animepi_web.ensure_learning_profile(profile)
-        profile["anki_reviews"] = {"1:2": {"rating": 4}}
-        profile["anki_review_order"] = ["1:2"]
-        profile["anki_pairings"] = {"hash": {"expires": 1}}
+        profile["review_log"] = [{"rating": 4, "review_time": 1}]
         profile["word_stats"] = {"large": {"lemma": "evidence"}}
-        profile["anki_devices"] = {"d": {"id": "d", "token_hash": "secret"}}
         public_profile = animepi_web.public_state(state, "default")["profiles"]["default"]
-        self.assertNotIn("anki_reviews", public_profile)
-        self.assertNotIn("anki_review_order", public_profile)
-        self.assertNotIn("anki_pairings", public_profile)
+        # Both are large and served through dedicated endpoints instead.
+        self.assertNotIn("review_log", public_profile)
         self.assertNotIn("word_stats", public_profile)
-        self.assertNotIn("token_hash", public_profile["anki_devices"]["d"])
 
 
 class AniListSearchTests(unittest.TestCase):

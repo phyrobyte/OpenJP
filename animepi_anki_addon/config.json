@@ -1,9 +1,0 @@
-{
-  "base_url": "",
-  "token": "",
-  "device_id": "",
-  "telemetry_scope": "animepi",
-  "japanese_searches": ["tag:animepi"],
-  "watermark": 0,
-  "enabled": true
-}

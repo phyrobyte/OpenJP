@@ -29,3 +29,8 @@ htmlcov/
 *.log
 *.tmp
 *.part
+
+# Xcode — AnimePiDict.xcodeproj is generated from project.yml by xcodegen
+macdict/*.xcodeproj/
+DerivedData/
+*.xcuserstate

@@ -27,8 +27,11 @@ const state = {
   learningSummary: null,
   onboarding: null,
   onboardingStep: 'learning',
+  srsSummary: null,
+  srsQueue: null,
+  srsDueByLemma: {},
+  reviewSession: null,
   onboardingPlayback: null,
-  onboardingAnki: null,
   series: [],
   episodes: [],
   selectedSeries: null,
@@ -81,10 +84,10 @@ const state = {
 const LIBRARY_SHELL_CACHE_KEY = 'animepi_library_shell_v1';
 const RECENT_PROGRESS_CACHE_PREFIX = 'animepi_recent_progress_v1:';
 const WATCH_ROOM_CACHE_KEY = 'animepi_watch_room_v1';
-const ONBOARDING_STEPS = ['learning', 'playback', 'subtitles', 'dictionary', 'anki', 'ready'];
+const ONBOARDING_STEPS = ['learning', 'playback', 'subtitles', 'dictionary', 'ready'];
 const ONBOARDING_TITLES = {
   learning: 'Learning setup', playback: 'Playback check', subtitles: 'Subtitle setup',
-  dictionary: 'Dictionary check', anki: 'Anki connection', ready: 'Ready to watch',
+  dictionary: 'Dictionary check', ready: 'Ready to watch',
 };
 
 function mediaUrl(path, version = '') {
@@ -523,7 +526,7 @@ function renderAccount() {
       onboardingStatus.textContent = `${step} is waiting. Your previous choices are saved.`;
       onboardingButton.textContent = 'Resume onboarding';
     } else {
-      onboardingStatus.textContent = 'Configure playback, subtitles, dictionary, and optional Anki integration.';
+      onboardingStatus.textContent = 'Configure playback, subtitles, and the dictionary.';
       onboardingButton.textContent = 'Start onboarding';
     }
   }
@@ -596,14 +599,12 @@ function renderOnboardingSummary() {
   const subtitle = { ja: 'Japanese first', en: 'English first', any: 'Any available' }[current.default_subtitle] || 'Japanese first';
   const location = { sidecar: 'Transcript', overlay: 'Video overlay', both: 'Overlay and transcript' }[current.subtitle_mode] || 'Transcript';
   const dictionaryCount = (current.dictionary_sources || ['local']).length;
-  const ankiReady = Boolean(state.onboardingAnki?.ready);
   target.innerHTML = [
     ['Daily goal', `${Number(current.daily_goal_minutes || 60)} minutes`],
     ['Playback mode', mode],
     ['Subtitles', `${subtitle} · ${location}`],
     ['Dictionary', `${dictionaryCount} enabled`],
     ['Popup lookup', current.word_lookup === false ? 'Off' : 'On'],
-    ['Anki', ankiReady ? 'Connected' : 'Skipped or not connected'],
   ].map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
 }
 
@@ -626,7 +627,7 @@ function renderOnboarding() {
   $('onboardingProgressLabel').textContent = `Step ${index + 1} of ${ONBOARDING_STEPS.length}`;
   $('onboardingTitle').textContent = ONBOARDING_TITLES[step];
   $('onboardingBackBtn').disabled = index === 0;
-  $('onboardingSkipBtn').hidden = !['playback', 'dictionary', 'anki'].includes(step);
+  $('onboardingSkipBtn').hidden = !['playback', 'dictionary'].includes(step);
   $('onboardingContinueBtn').textContent = step === 'ready' ? 'Finish setup' : 'Continue';
   if (step === 'dictionary') renderOnboardingDictionaryStatus();
   if (step === 'ready') renderOnboardingSummary();
@@ -679,7 +680,6 @@ async function goToOnboardingStep(step, persist = true) {
   state.onboardingStep = step;
   if (persist) await persistOnboarding('progress', { current_step: step });
   renderOnboarding();
-  if (step === 'anki') checkOnboardingAnki().catch(error => showToast(error.message));
 }
 
 async function runOnboardingPlaybackCheck() {
@@ -733,28 +733,7 @@ async function runOnboardingDictionaryCheck() {
   resultTarget.innerHTML = `<strong>${escapeHtml(expression)} ${reading && reading !== expression ? `<span>${escapeHtml(reading)}</span>` : ''}</strong><span>${escapeHtml(gloss)}</span>`;
 }
 
-async function checkOnboardingAnki() {
-  const target = $('onboardingAnkiStatus');
-  target.className = 'onboarding-check';
-  target.innerHTML = '<strong>Checking bridge</strong><span>Looking for a paired Anki Desktop add-on.</span>';
-  const status = await api('/api/anki-bridge/status');
-  const devices = (status.devices || []).filter(item => !item.revoked);
-  const capabilities = Object.values(status.capabilities || {});
-  const schemaReady = capabilities.some(item => item.managed_schema_valid);
-  state.onboardingAnki = { ready: devices.length > 0 && schemaReady, devices: devices.length, schemaReady };
-  target.className = `onboarding-check ${state.onboardingAnki.ready ? 'ok' : devices.length ? 'warn' : 'warn'}`;
-  target.innerHTML = state.onboardingAnki.ready
-    ? `<strong>Anki is ready</strong><span>${devices.length} paired desktop${devices.length === 1 ? '' : 's'} · managed note schema verified</span>`
-    : devices.length
-      ? '<strong>Desktop paired; schema not ready</strong><span>Open Anki and refresh the AnimePi add-on capabilities.</span>'
-      : '<strong>Anki is not connected</strong><span>You may pair now or skip Anki without blocking setup.</span>';
-  renderOnboardingSummary();
-}
 
-async function pairOnboardingAnki() {
-  const result = await post('/api/anki-bridge/pairing-code', { base_url: location.origin });
-  $('onboardingPairingCode').innerHTML = `<div class="pairing-code"><span>Pairing code</span><strong>${escapeHtml(result.code)}</strong><small>Expires in 10 minutes</small></div>`;
-}
 
 async function advanceOnboarding(forceSkip = false) {
   const step = state.onboardingStep;
@@ -781,9 +760,6 @@ async function advanceOnboarding(forceSkip = false) {
     skipped = !state.onboardingPlayback?.ok;
   } else if (!forceSkip && step === 'dictionary') {
     skipped = $('onboardingDictionaryResult').dataset.ok !== 'true';
-  } else if (!forceSkip && step === 'anki') {
-    skipped = !state.onboardingAnki?.ready;
-    if (!skipped) await saveOnboardingSettings({ learning_flags: { anki_outbox: true } });
   }
   const next = ONBOARDING_STEPS[index + 1];
   const record = await persistOnboarding('progress', {
@@ -791,7 +767,6 @@ async function advanceOnboarding(forceSkip = false) {
   });
   state.onboardingStep = record.current_step;
   renderOnboarding();
-  if (next === 'anki') checkOnboardingAnki().catch(error => showToast(error.message));
 }
 
 function renderAvatar(image, fallback, url) {
@@ -984,7 +959,7 @@ function renderDetailPanel(name) {
     return;
   }
   $('overview').innerHTML = `<div class="chips"><span class="chip">Local Library</span><span class="chip">${series.episodes.length} episodes</span><span class="chip">${subStats(series)}</span></div>
-    <p class="detail-copy">${escapeHtml(meta.description || 'Use the episode list for playback, subtitle review, and Anki card creation.')}</p>`;
+    <p class="detail-copy">${escapeHtml(meta.description || 'Use the episode list for playback, subtitle review, and word mining.')}</p>`;
 }
 
 function setEpisodeView(mode) {
@@ -1021,10 +996,18 @@ function renderEpisodes() {
 
 async function openPlayer(ep) {
   const mediaReady = resolveEpisodeMedia(ep, true).catch(() => null);
+  const planReady = post('/api/learning/episode-plan', {
+    title: ep.title || '', video: ep.video || '',
+  }).catch(() => ({ primers: [], echoes: [] }));
   state.episodePlan = { primers: [], echoes: [] };
   state.echoIndex = 0;
-  await Promise.race([mediaReady, new Promise(resolve => setTimeout(resolve, 250))]);
-  startPlayer(ep);
+  const [, plan] = await Promise.all([
+    Promise.race([mediaReady, new Promise(resolve => setTimeout(resolve, 250))]),
+    planReady,
+  ]);
+  state.episodePlan = plan || { primers: [], echoes: [] };
+  if ((state.episodePlan.primers || []).length) showPrimers(ep, state.episodePlan.primers);
+  else startPlayer(ep);
 }
 
 function primerMarkup(item) {
@@ -1537,10 +1520,6 @@ async function tokenizeCues(cues) {
   }
 }
 
-function secondaryOffsetKey(video, track) {
-  return `${video}::secondary::${track || 'none'}`;
-}
-
 function currentLearningMode() {
   const experience = state.learningMode || 'watch';
   if (!state.captionsOn) return 'audio_only';
@@ -1689,15 +1668,15 @@ function renderDict(word, entries) {
         <span class="dict-reading">${escapeHtml(reading)}</span>
         ${pitch ? `<span class="dict-pitch">${escapeHtml(pitch)}</span>` : ''}
         ${e.source ? `<span class="dict-source">${escapeHtml(e.source)}</span>` : ''}
-        <button class="dict-anki" data-idx="${idx}">Add to Anki</button>
+        <button class="dict-mine" data-idx="${idx}">Add to SRS</button>
       </div>
       <ul class="dict-gloss">${senses}</ul>
     </div>`;
   }).join('');
   pop.innerHTML = head + body + dictionaryLinkMarkup(word);
   $('dictClose').onclick = closeDict;
-  pop.querySelectorAll('.dict-anki').forEach(btn => btn.onclick = () => {
-    createDictCard(entries[Number(btn.dataset.idx)])
+  pop.querySelectorAll('.dict-mine').forEach(btn => btn.onclick = () => {
+    addWordToSrs(entries[Number(btn.dataset.idx)])
       .then(() => { btn.textContent = 'Added'; btn.disabled = true; })
       .catch(e => showToast(e.message));
   });
@@ -1717,53 +1696,32 @@ async function sceneMediaForCue(cue) {
   return (await Promise.all([request('audio'), request('screenshot')])).filter(Boolean);
 }
 
-async function createDictCard(entry) {
-  const cfg = settings().anki || {};
+async function addWordToSrs(entry) {
+  // The native scheduler stores the word and its context directly, so none of
+  // the old deck/model/field-mapping translation layer is needed.
   const expr = entry.kanji?.[0] || entry.kana?.[0] || state.dictContext?.word || '';
-  const reading = entry.kana?.[0] || '';
-  const glossary = entry.senses.map(s => s.gloss.join('; ')).join(' / ');
-  const sentence = state.dictContext?.sentence || '';
-  const pitch = pitchText(entry.pitch);
-  const map = cfg.fields || {};
-  const fields = {};
-  const setF = (name, val) => { if (name && val) fields[name] = val; };
   const cue = state.cues[state.activeCue];
   const media = await sceneMediaForCue(cue);
-  const audio = media.find(item => item.mime === 'audio/mpeg');
-  const screenshot = media.find(item => item.mime === 'image/jpeg');
-  if (Object.values(map).some(Boolean)) {
-    setF(map.expression, expr);
-    setF(map.reading, reading);
-    setF(map.glossary, glossary);
-    setF(map.sentence, sentence);
-    setF(map.pitch, pitch);
-    setF(map.audio, audio ? `[sound:${audio.filename}]` : '');
-    setF(map.screenshot, screenshot ? `<img src="${screenshot.filename}">` : '');
-    setF(map.source, state.selectedEpisode ? `${state.selectedEpisode.title} ${epLabel(state.selectedEpisode)} @ ${fmt(cue?.start || 0)}` : '');
-    setF(map.evidence, 'Encountered and noticed in an AnimePi scene');
-  } else {
-    fields[cfg.front_field || 'Front'] = `${expr}${reading ? `【${reading}】` : ''}`;
-    fields[cfg.back_field || 'Back'] = `${escapeHtml(glossary)}${sentence ? `<br><br>${escapeHtml(sentence)}` : ''}`;
-  }
-  const payload = {
-    lemma: expr, expression: expr, reading, pos: state.dictContext?.token?.pos || '',
-    deck: cfg.deck || 'AnimePi Immersion', model: cfg.model || 'AnimePi Immersion', fields,
-    video: state.selectedEpisode?.video || '', title: state.selectedEpisode?.title || '', media,
-  };
-  await post('/api/learning/anki-queue', payload);
-  queueWordEvent('card_approved', { lemma: expr, reading, pos: state.dictContext?.token?.pos || '' });
+  await post('/api/srs/mine', {
+    lemma: expr,
+    reading: entry.kana?.[0] || '',
+    pos: state.dictContext?.token?.pos || '',
+    glossary: entry.senses.map(s => s.gloss.join('; ')).join(' / '),
+    pitch: pitchText(entry.pitch),
+    sentence: state.dictContext?.sentence || '',
+    video: state.selectedEpisode?.video || '',
+    title: state.selectedEpisode?.title || '',
+    cue_start: cue?.start || 0,
+    media,
+  });
+  queueWordEvent('card_approved', { lemma: expr, reading: entry.kana?.[0] || '', pos: state.dictContext?.token?.pos || '' });
   flushWordEvents();
-  showToast('Card queued. Open Anki Desktop to import it.');
+  showToast('Added to your SRS.');
   loadState().then(renderLearning);
 }
 
 function applyDictCss() {
   $('dictCustomCss').textContent = settings().dict_css || '';
-}
-
-function activeCueText(cues, t) {
-  const cue = cues.find(c => t >= c.start && t <= c.end);
-  return cue ? cue.text : '';
 }
 
 function updateCue(force = false) {
@@ -1774,7 +1732,7 @@ function updateCue(force = false) {
   let pIdx = state.cues.findIndex(c => primaryTime >= c.start && primaryTime <= c.end);
   const sIdx = state.cues2.findIndex(c => secondaryTime >= c.start && secondaryTime <= c.end);
   const previousCue = state.cues[state.activeCue];
-  if (state.learningMode === 'study' && previousCue && pIdx !== state.activeCue
+  if ((state.learningMode === 'study' || settings().pause_on_cue) && previousCue && pIdx !== state.activeCue
       && player.currentTime >= previousCue.end && player.currentTime <= previousCue.end + 0.75
       && state.studyPausedCue !== state.activeCue && !player.paused) {
     state.studyPausedCue = state.activeCue;
@@ -2476,37 +2434,17 @@ async function saveProgress() {
   } catch (_) {}
 }
 
-async function createAnkiCard() {
+async function mineCurrentCue() {
   const cue = state.cues[state.activeCue];
   const ep = state.selectedEpisode;
   if (!cue || !ep) return showToast('Pick a subtitle cue first.');
-  const cfg = settings().anki || {};
-  const deck = cfg.deck || 'AnimePi Immersion';
-  const model = cfg.model || 'AnimePi Immersion';
-  const front = cfg.front_field || 'Sentence';
-  const back = cfg.back_field || 'Meaning';
   const media = await sceneMediaForCue(cue);
-  const audio = media.find(item => item.mime === 'audio/mpeg');
-  const screenshot = media.find(item => item.mime === 'image/jpeg');
-  const map = cfg.fields || {};
-  const fields = {};
-  const setF = (name, value) => { if (name && value) fields[name] = value; };
-  if (Object.values(map).some(Boolean)) {
-    setF(map.expression, cue.text);
-    setF(map.sentence, cue.text);
-    setF(map.audio, audio ? `[sound:${audio.filename}]` : '');
-    setF(map.screenshot, screenshot ? `<img src="${screenshot.filename}">` : '');
-    setF(map.source, `${ep.title} ${epLabel(ep)} @ ${fmt(cue.start)}`);
-    setF(map.evidence, 'Encountered in an AnimePi scene');
-  } else {
-    fields[front] = cue.text;
-    fields[back] = `${ep.title} ${epLabel(ep)} @ ${fmt(cue.start)}`;
-  }
-  await post('/api/learning/anki-queue', {
-    lemma: cue.text, expression: cue.text, deck, model, fields,
-    video: ep.video, title: ep.title, media,
+  await post('/api/srs/mine', {
+    lemma: cue.text, sentence: cue.text,
+    video: ep.video, title: ep.title, cue_start: cue.start, cue_end: cue.end,
+    media,
   });
-  showToast('Card queued. Open Anki Desktop to import it.');
+  showToast('Added to your SRS.');
   await loadState();
   renderLearning();
 }
@@ -2538,7 +2476,6 @@ async function answerEcho(answer) {
   if (!item) return;
   await post('/api/learning/events', { events: [{
     kind: 'echo', answer, lemma: item.lemma, reading: item.reading || '', pos: item.pos || '',
-    experiment: 'primer_exposure_v1', assignment: item.assignment || 'control', word_key: item.key || '',
     sentence: item.context?.sentence || '', cue_start: item.context?.cue_start || 0,
     cue_end: item.context?.cue_end || 0, video: state.selectedEpisode?.video || '',
     title: state.selectedEpisode?.title || '',
@@ -3099,7 +3036,6 @@ async function scanHealth() {
 
 function renderLearning() {
   const p = profile();
-  const cards = p.anki_outbox || p.cards || [];
   const summary = state.learningSummary || {};
   const today = summary.today || {};
   const goalMinutes = Number(today.goal_minutes || settings().daily_goal_minutes || 60);
@@ -3107,7 +3043,7 @@ function renderLearning() {
   const goalPercent = Math.min(100, minutes / Math.max(1, goalMinutes) * 100);
   $('todayLearningNote').textContent = `${minutes} of ${goalMinutes} active minutes`;
   $('learningToday').innerHTML = `<div class="today-goal"><strong>${minutes} min</strong><span>of ${goalMinutes} min</span><div class="goal-track"><i style="width:${goalPercent}%"></i></div></div>
-    <div class="today-actions"><div><strong>${today.reviews_due || 0}</strong><span>reviews due</span></div><div><strong>${today.pending_cards || 0}</strong><span>cards pending</span></div><div><strong>${today.blocked_cards || 0}</strong><span>need attention</span></div>
+    <div class="today-actions"><div><strong>${today.reviews_due || 0}</strong><span>reviews due</span></div>
     ${today.continue ? '<button class="text-btn primary" id="continueLearningBtn">Continue watching</button>' : ''}</div>`;
   if ($('continueLearningBtn')) $('continueLearningBtn').onclick = () => {
     const video = today.continue?.video;
@@ -3116,17 +3052,7 @@ function renderLearning() {
     else route('library');
   };
 
-  const wordList = $('recentVocabulary');
-  wordList.innerHTML = '';
-  (summary.recent_vocabulary || []).forEach(word => {
-    const row = document.createElement('div');
-    row.className = 'vocabulary-row';
-    row.innerHTML = `<div><strong>${escapeHtml(word.lemma)}${word.reading ? ` <span class="word-reading">${escapeHtml(word.reading)}</span>` : ''}</strong><span>${escapeHtml(word.title || word.video || 'Recent immersion')}</span></div>
-      <span class="evidence-category">${escapeHtml(word.category || 'Seen')}</span><div class="stack-actions"><button class="text-btn" data-status="declared_known">Known</button><button class="text-btn" data-status="ignored">Ignore</button></div>`;
-    row.querySelectorAll('[data-status]').forEach(btn => btn.onclick = () => updateWordStatus(word, btn.dataset.status));
-    wordList.appendChild(row);
-  });
-  if (!(summary.recent_vocabulary || []).length) wordList.innerHTML = '<div class="empty">Words appear after Japanese cues are watched, looked up, or mined.</div>';
+  renderVocabulary(summary.recent_vocabulary || []);
 
   const episodeList = $('episodeProgressList');
   episodeList.innerHTML = (summary.recent_episodes || []).slice(0, 10).map(item => {
@@ -3142,16 +3068,6 @@ function renderLearning() {
     return `<div class="day-bar"><span style="height:${Math.min(100, mins / Math.max(1, goalMinutes) * 100)}%"></span><small>${new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 2)}</small></div>`;
   }).join('')}</div>`;
 
-  const anki = summary.anki || {};
-  const outbox = anki.outbox || {};
-  $('outboxStatus').textContent = `${outbox.pending || 0} pending · ${outbox.created || 0} imported`;
-  const queryWarning = anki.connected && anki.query_matches === 0 ? `<div class="action-error">Telemetry search ${escapeHtml(anki.telemetry_query || 'tag:AnimePi')} matches no recent cards.</div>` : '';
-  $('learningAnki').innerHTML = `<div class="anki-summary"><div><strong>${anki.connected ? 'Connected' : 'Not connected'}</strong><span>${anki.last_sync ? `Last sync ${new Date(anki.last_sync * 1000).toLocaleString()}` : 'Desktop bridge unavailable'}</span></div><div><strong>${anki.due || 0}</strong><span>reviews due</span></div><div><strong>${(outbox.pending || 0) + (outbox.retry || 0)}</strong><span>waiting</span></div><div><strong>${(outbox.blocked || 0) + (outbox.failed || 0)}</strong><span>blocked</span></div></div>${anki.configuration_error ? `<div class="action-error">${escapeHtml(anki.configuration_error)}</div>` : ''}${queryWarning}`;
-  $('cardLog').innerHTML = cards.slice().reverse().map(c => {
-    const text = c.word?.lemma || c.cue?.text || 'Card';
-    const title = c.source?.title || c.title || '';
-    return `<div class="stack-row"><strong>${escapeHtml(text)}</strong><span>${escapeHtml(title)} • ${escapeHtml(c.status || 'legacy')} • ${new Date(c.created * 1000).toLocaleString()}</span></div>`;
-  }).join('') || '<div class="empty">No queued cards yet.</div>';
 }
 
 async function removeSource(index) {
@@ -3170,74 +3086,7 @@ async function updateWordStatus(word, status) {
   renderLearning();
 }
 
-async function refreshBridgeStatus() {
-  const status = await api('/api/anki-bridge/status');
-  const devices = status.devices || [];
-  const summary = status.summary || {};
-  const capabilities = Object.values(status.capabilities || {}).sort((a, b) => (b.updated || 0) - (a.updated || 0));
-  const capability = capabilities[0] || {};
-  const populate = (id, items, fallback) => {
-    const select = $(id);
-    if (!select) return;
-    const configured = id === 'settingAnkiDeck' ? settings().anki?.deck : settings().anki?.model;
-    const current = select.value || configured || fallback;
-    const names = [...new Set((items || []).map(item => item.name).filter(Boolean))];
-    if (!names.includes(current)) names.unshift(current);
-    select.innerHTML = names.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('');
-    select.value = current;
-  };
-  populate('settingAnkiDeck', capability.decks, 'AnimePi Immersion');
-  populate('settingAnkiModel', capability.models, 'AnimePi Immersion');
-  const fieldSettings = settings().anki || {};
-  const configuredFields = {
-    settingAnkiExpr: fieldSettings.fields?.expression || '',
-    settingAnkiReading: fieldSettings.fields?.reading || '',
-    settingAnkiGlossary: fieldSettings.fields?.glossary || '',
-    settingAnkiSentence: fieldSettings.fields?.sentence || '',
-    settingAnkiPitch: fieldSettings.fields?.pitch || '',
-    settingAnkiAudio: fieldSettings.fields?.audio || '',
-    settingAnkiScreenshot: fieldSettings.fields?.screenshot || '',
-    settingAnkiSource: fieldSettings.fields?.source || '',
-    settingAnkiEvidence: fieldSettings.fields?.evidence || '',
-    settingAnkiFront: fieldSettings.front_field || '',
-    settingAnkiBack: fieldSettings.back_field || '',
-  };
-  const populateFields = () => {
-    const model = (capability.models || []).find(item => item.name === $('settingAnkiModel').value);
-    const available = [...new Set(model?.fields || [])];
-    Object.entries(configuredFields).forEach(([id, configured]) => {
-      const select = $(id);
-      const current = select.value || configured;
-      const names = ['', ...available];
-      if (current && !names.includes(current)) names.push(current);
-      select.innerHTML = names.map(name => `<option value="${escapeHtml(name)}">${escapeHtml(name || 'Skip')}</option>`).join('');
-      select.value = current;
-    });
-  };
-  populateFields();
-  $('settingAnkiModel').onchange = populateFields;
-  const deviceRows = devices.map(device => `<div class="stack-row"><strong>${escapeHtml(device.name || 'Anki Desktop')}</strong>
-    <span>${device.revoked ? 'revoked' : `last seen ${new Date((device.last_seen || 0) * 1000).toLocaleString()}`}</span>
-    ${device.revoked ? '' : `<button class="text-btn danger" data-revoke-device="${escapeHtml(device.id)}">Revoke</button>`}</div>`).join('');
-  $('ankiBridgeStatus').innerHTML = `<div class="stats-grid">
-    <div class="stat"><strong>${devices.filter(d => !d.revoked).length}</strong><span>paired desktops</span></div>
-    <div class="stat"><strong>${summary.outbox?.pending || 0}</strong><span>cards waiting</span></div>
-    <div class="stat"><strong>${summary.srs?.reviews_30d || 0}</strong><span>reviews in 30 days</span></div>
-    <div class="stat"><strong>${summary.adaptive_card_limit ?? 0}</strong><span>new-card limit today</span></div>
-    <div class="stat"><strong>${capability.managed_schema_valid ? 'Ready' : 'Sync needed'}</strong><span>managed note schema</span></div>
-  </div><div class="stack-list">${deviceRows}</div>`;
-  document.querySelectorAll('[data-revoke-device]').forEach(button => {
-    button.onclick = async () => {
-      await post('/api/anki-bridge/revoke', { device_id: button.dataset.revokeDevice });
-      refreshBridgeStatus();
-    };
-  });
-}
 
-async function createPairingCode() {
-  const result = await post('/api/anki-bridge/pairing-code', { base_url: location.origin });
-  $('ankiBridgeStatus').innerHTML = `<div class="pairing-code"><span>Pairing code</span><strong>${escapeHtml(result.code)}</strong><small>Expires in 10 minutes</small></div>`;
-}
 
 async function loadDictionaries() {
   const data = await api('/api/dictionaries');
@@ -3338,25 +3187,7 @@ function hydrateSettings() {
   $('settingAutoArtwork').checked = s.automation?.auto_artwork !== false;
   $('settingPollInterval').value = state.config?.poll_interval || 1800;
   $('settingWatchInterval').value = state.config?.watch_interval || 60;
-  $('settingAnkiDeck').value = s.anki?.deck || 'AnimePi Immersion';
-  $('settingAnkiModel').value = s.anki?.model || 'AnimePi Immersion';
-  $('settingAnkiFront').value = s.anki?.front_field || 'Sentence';
-  $('settingAnkiBack').value = s.anki?.back_field || 'Meaning';
-  $('settingAutoCards').checked = !!s.anki?.auto_cards;
-  $('settingAnkiExpr').value = s.anki?.fields?.expression || '';
-  $('settingAnkiReading').value = s.anki?.fields?.reading || '';
-  $('settingAnkiGlossary').value = s.anki?.fields?.glossary || '';
-  $('settingAnkiSentence').value = s.anki?.fields?.sentence || '';
-  $('settingAnkiPitch').value = s.anki?.fields?.pitch || '';
-  $('settingAnkiAudio').value = s.anki?.fields?.audio || '';
-  $('settingAnkiScreenshot').value = s.anki?.fields?.screenshot || '';
-  $('settingAnkiSource').value = s.anki?.fields?.source || '';
-  $('settingAnkiEvidence').value = s.anki?.fields?.evidence || '';
   const flags = profile().learning_flags || {};
-  $('settingLearningInterventions').checked = !!flags.interventions;
-  $('settingAnkiOutbox').checked = !!flags.anki_outbox;
-  $('settingAnkiTelemetry').checked = !!flags.anki_telemetry;
-  $('settingAciShadow').checked = !!flags.aci_shadow;
   state.learningMode = ['study', 'focus'].includes(s.learning_mode) ? 'study' : 'watch';
   $('watchModeBtn').classList.toggle('active', state.learningMode === 'watch');
   $('studyModeBtn').classList.toggle('active', state.learningMode === 'study');
@@ -3373,14 +3204,10 @@ function hydrateSettings() {
   applyDictCss();
   $('settingAutoNext').checked = !!s.auto_next;
   $('settingRememberProgress').checked = s.remember_progress !== false;
-  $('settingPreferExternal').checked = !!s.prefer_external_player;
   $('settingDailyGoal').value = s.daily_goal_minutes || 60;
   $('settingShowExtras').checked = !!s.show_library_extras;
   $('settingHiddenSeries').value = (s.hidden_series || []).join(', ');
   const storage = state.appState?.settings?.storage || {};
-  const media = state.config?.media || {};
-  $('mediaMaxHeight').value = String(media.max_height || 720);
-  $('mediaCrf').value = media.crf || 24;
   $('storageArchiveDir').value = storage.archive_dir || '';
   $('storageColdDays').value = storage.cold_after_days ?? 30;
   $('storageCompletePercent').value = storage.complete_percent ?? 90;
@@ -3406,32 +3233,6 @@ function settingsPayload(section) {
     poll_interval: Number($('settingPollInterval').value || 1800),
     watch_interval: Number($('settingWatchInterval').value || 60),
   };
-  if (section === 'anki') return {
-    learning_flags: {
-      interventions: $('settingLearningInterventions').checked,
-      anki_outbox: $('settingAnkiOutbox').checked,
-      anki_telemetry: $('settingAnkiTelemetry').checked,
-      aci_shadow: $('settingAciShadow').checked,
-    },
-    anki: {
-      deck: $('settingAnkiDeck').value.trim(),
-      model: $('settingAnkiModel').value.trim(),
-      front_field: $('settingAnkiFront').value.trim(),
-      back_field: $('settingAnkiBack').value.trim(),
-      auto_cards: $('settingAutoCards').checked,
-      fields: {
-        expression: $('settingAnkiExpr').value.trim(),
-        reading: $('settingAnkiReading').value.trim(),
-        glossary: $('settingAnkiGlossary').value.trim(),
-        sentence: $('settingAnkiSentence').value.trim(),
-        pitch: $('settingAnkiPitch').value.trim(),
-        audio: $('settingAnkiAudio').value.trim(),
-        screenshot: $('settingAnkiScreenshot').value.trim(),
-        source: $('settingAnkiSource').value.trim(),
-        evidence: $('settingAnkiEvidence').value.trim(),
-      },
-    },
-  };
   if (section === 'japanese') return {
     furigana: $('settingFurigana').checked,
     pitch_color: $('settingPitchColor').checked,
@@ -3449,7 +3250,6 @@ function settingsPayload(section) {
   if (section === 'player') return {
     auto_next: $('settingAutoNext').checked,
     remember_progress: $('settingRememberProgress').checked,
-    prefer_external_player: $('settingPreferExternal').checked,
     daily_goal_minutes: Number($('settingDailyGoal').value || 60),
   };
   if (section === 'library') return {
@@ -3457,12 +3257,6 @@ function settingsPayload(section) {
     hidden_series: csvValues($('settingHiddenSeries').value),
   };
   if (section === 'storage') return {
-    media: {
-      replace_original: true,
-      max_height: Number($('mediaMaxHeight').value || 720),
-      crf: Number($('mediaCrf').value || 24),
-      max_episode_minutes: 50,
-    },
     storage: {
       archive_dir: $('storageArchiveDir').value.trim(),
       cold_after_days: Number($('storageColdDays').value || 30),
@@ -3486,7 +3280,6 @@ async function saveSettings(section) {
     updateCue(true);
   }
   if (section === 'japanese' && state.cues.length) { renderTranscript(); updateCue(); }
-  if (section === 'anki') refreshBridgeStatus().catch(() => {});
 }
 
 async function loadManifest() {
@@ -3648,7 +3441,6 @@ function showSettingsSection(name, updateUrl = true) {
   if (name === 'system') loadSystem().catch(error => showToast(error.message));
   if (name === 'storage') loadStoragePlan().catch(error => showToast(error.message));
   if (name === 'japanese') loadDictionaries().catch(error => showToast(error.message));
-  if (name === 'anki') refreshBridgeStatus().catch(error => showToast(error.message));
   if (updateUrl) updateRouteLocation('settings');
 }
 
@@ -3725,6 +3517,7 @@ function renderAll() {
   renderHome();
   if (state.auth?.user?.role === 'admin' && $('sourcesView').classList.contains('active')) renderSources();
   renderLearning();
+  loadSrs().catch(() => {});
   renderOnboarding();
   renderWatchRoom();
   hydrateSettings();
@@ -3779,8 +3572,6 @@ function wireEvents() {
   });
   $('testOnboardingPlaybackBtn').onclick = () => runOnboardingPlaybackCheck().catch(error => showToast(error.message));
   $('testOnboardingDictionaryBtn').onclick = () => runOnboardingDictionaryCheck().catch(error => showToast(error.message));
-  $('pairOnboardingAnkiBtn').onclick = () => pairOnboardingAnki().catch(error => showToast(error.message));
-  $('refreshOnboardingAnkiBtn').onclick = () => checkOnboardingAnki().catch(error => showToast(error.message));
   $('watchTogetherBtn').onclick = openWatchTogether;
   $('openWatchRoomBtn').onclick = openWatchTogether;
   $('closeWatchTogetherBtn').onclick = () => $('watchTogetherDialog').close();
@@ -3872,7 +3663,7 @@ function wireEvents() {
       subtitle_ms: Math.round(cue.start * 1000), video_ms: Math.round($('player').currentTime * 1000),
     }).catch(error => showToast(error.message));
   };
-  $('ankiCueBtn').onclick = () => createAnkiCard().catch(e => showToast(e.message));
+  $('mineCueBtn').onclick = () => mineCurrentCue().catch(e => showToast(e.message));
   $('player').addEventListener('timeupdate', updateCue);
   setInterval(saveProgress, 5000);
   state.watchPollTimer = setInterval(pollWatchRoom, 1200);
@@ -3964,6 +3755,22 @@ function wireEvents() {
   $('healthWebMediaBtn').onclick = async () => { await task('/api/tasks/web-media', 'Media conversion batch started'); scanHealth(); };
   $('healthExtractBtn').onclick = async () => { await task('/api/tasks/extract-subs', 'Extracting embedded subs'); scanHealth(); };
   $('healthJimakuBtn').onclick = async () => { await task('/api/tasks/jimaku', 'Fetching JP subs'); scanHealth(); };
+  $('startReviewBtn').onclick = () => startReview();
+  $('closeReviewBtn').onclick = () => endReview();
+  $('revealAnswerBtn').onclick = () => revealAnswer();
+  $('reviewGrades').querySelectorAll('[data-rating]').forEach(btn => {
+    btn.onclick = () => gradeReview(btn.dataset.rating).catch(e => showToast(e.message));
+  });
+  $('vocabSearch').oninput = () => renderVocabulary(state.learningSummary?.recent_vocabulary || []);
+  document.addEventListener('keydown', event => {
+    if (!$('reviewDialog').open) return;
+    if (event.key === 'Escape') return endReview();
+    if (event.key === ' ' && !$('revealAnswerBtn').hidden) { event.preventDefault(); revealAnswer(); return; }
+    if (!$('reviewGrades').hidden && ['1', '2', '3', '4'].includes(event.key)) {
+      event.preventDefault();
+      gradeReview(event.key).catch(e => showToast(e.message));
+    }
+  });
   $('markSessionBtn').onclick = async () => {
     await post('/api/immersion', { seconds_delta: 1500 });
     await loadState();
@@ -3984,15 +3791,6 @@ function wireEvents() {
     await post('/api/auth/logout');
     state.auth = await api('/api/auth/status');
     showAuthGate(false);
-  };
-  $('createPairingBtn').onclick = () => createPairingCode().catch(e => showToast(e.message));
-  $('refreshBridgeBtn').onclick = () => refreshBridgeStatus().catch(e => showToast(e.message));
-  $('deleteTelemetryBtn').onclick = async () => {
-    if (!confirm('Delete all collected Anki review telemetry for this profile?')) return;
-    await post('/api/anki-bridge/delete-telemetry');
-    await loadState();
-    renderLearning();
-    refreshBridgeStatus();
   };
   $('createAccountForm').onsubmit = async event => {
     event.preventDefault();
@@ -4021,7 +3819,6 @@ function wireEvents() {
   $('saveSubtitleSettingsBtn').onclick = () => saveSettings('subtitles');
   $('saveAccountSettingsBtn').onclick = () => saveSettings('accounts').then(async () => { state.auth = await api('/api/auth/status'); });
   $('saveAutomationSettingsBtn').onclick = () => saveSettings('automation');
-  $('saveAnkiSettingsBtn').onclick = () => saveSettings('anki');
   $('saveJapaneseSettingsBtn').onclick = () => saveSettings('japanese');
   $('importDictionaryBtn').onclick = () => importDictionary().catch(e => showToast(e.message));
   $('saveApiSettingsBtn').onclick = () => saveSettings('apis');
@@ -4089,3 +3886,157 @@ window.addEventListener('popstate', () => {
   if (state.auth?.authenticated) applyLocationRoute().catch(error => showToast(error.message));
 });
 boot().catch(e => showToast(e.message));
+
+
+// --- learning page: acquisition funnel, coverage, and reviews -------------
+
+const FUNNEL_STAGES = [
+  ['encountered', 'met'],
+  ['noticed', 'noticed'],
+  ['grounded', 'grounded'],
+  ['retrievable', 'retrievable'],
+  ['maintained', 'maintained'],
+];
+
+function renderVocabulary(words) {
+  const list = $('recentVocabulary');
+  const needle = ($('vocabSearch')?.value || '').trim().toLowerCase();
+  const rows = needle
+    ? words.filter(w => `${w.lemma} ${w.reading || ''}`.toLowerCase().includes(needle))
+    : words;
+  list.innerHTML = '';
+  rows.forEach(word => {
+    const row = document.createElement('div');
+    row.className = 'vocabulary-row';
+    const due = state.srsDueByLemma?.[word.lemma];
+    const dueLabel = due
+      ? (due.due * 1000 <= Date.now() ? 'due now' : `due ${new Date(due.due * 1000).toLocaleDateString()}`)
+      : 'not a card yet';
+    row.innerHTML = `<div><strong>${escapeHtml(word.lemma)}${word.reading ? ` <span class="word-reading">${escapeHtml(word.reading)}</span>` : ''}</strong><span>${escapeHtml(word.title || word.video || 'Recent immersion')}</span></div>
+      <span class="evidence-category">${escapeHtml(word.status || word.category || 'Seen')}</span>
+      <span class="fineprint">${escapeHtml(dueLabel)}</span>
+      <div class="stack-actions"><button class="text-btn" data-status="declared_known">Known</button><button class="text-btn" data-status="ignored">Ignore</button></div>`;
+    row.querySelectorAll('[data-status]').forEach(btn => btn.onclick = () => updateWordStatus(word, btn.dataset.status));
+    list.appendChild(row);
+  });
+  if (!rows.length) {
+    list.innerHTML = needle
+      ? '<div class="empty">No words match that search.</div>'
+      : '<div class="empty">Words appear after Japanese cues are watched, looked up, or mined.</div>';
+  }
+}
+
+function renderFunnel(funnel) {
+  const total = FUNNEL_STAGES.reduce((sum, [key]) => sum + Number(funnel?.[key] || 0), 0);
+  if (!total) {
+    $('acquisitionFunnel').innerHTML = '<div class="empty">Watch something with Japanese subtitles to start collecting words.</div>';
+    return;
+  }
+  $('acquisitionFunnel').innerHTML = FUNNEL_STAGES.map(([key, label]) =>
+    `<div class="funnel-stage funnel-${key}"><strong>${Number(funnel[key] || 0)}</strong><span>${label}</span></div>`
+  ).join('');
+}
+
+async function loadSrs() {
+  const video = state.selectedEpisode?.video || '';
+  const [summary, queue] = await Promise.all([
+    api('/api/srs/summary'),
+    api(`/api/srs/due${video ? `?video=${encodeURIComponent(video)}` : ''}`),
+  ]);
+  state.srsSummary = summary;
+  state.srsQueue = queue;
+  state.srsDueByLemma = {};
+  [...(queue.due || []), ...(queue.deferred_to_immersion || [])].forEach(row => {
+    state.srsDueByLemma[row.lemma] = row;
+  });
+  renderSrs();
+}
+
+function renderSrs() {
+  const queue = state.srsQueue || {};
+  const summary = state.srsSummary || {};
+  const due = queue.due || [];
+  const deferred = queue.deferred_to_immersion || [];
+
+  $('reviewDueCount').textContent = due.length ? `${due.length} word${due.length === 1 ? '' : 's'}` : 'Nothing due';
+  const notes = [];
+  if (deferred.length) notes.push(`${deferred.length} deferred to your next episode`);
+  if (queue.suppressed_recent) notes.push(`${queue.suppressed_recent} seen too recently to test`);
+  $('reviewDeferredNote').textContent = notes.join(' · ');
+  $('startReviewBtn').disabled = !due.length;
+
+  renderFunnel(summary.funnel);
+
+  const coverage = $('upcomingCoverage');
+  if (!state.selectedEpisode) {
+    $('upcomingNote').textContent = 'Pick an episode to see what it covers.';
+    coverage.innerHTML = '<div class="empty">No episode selected.</div>';
+  } else if (!deferred.length) {
+    $('upcomingNote').textContent = escapeHtml(state.selectedEpisode.title || '');
+    coverage.innerHTML = '<div class="empty">This episode does not cover any words that are due.</div>';
+  } else {
+    $('upcomingNote').textContent = `covers ${deferred.length} due word${deferred.length === 1 ? '' : 's'}`;
+    coverage.innerHTML = `<div class="coverage-chips">${deferred.slice(0, 12).map(row =>
+      `<span class="coverage-chip">${escapeHtml(row.lemma)}</span>`).join('')}${
+      deferred.length > 12 ? `<span class="fineprint">+${deferred.length - 12}</span>` : ''}</div>
+      <p class="fineprint">Skipped in review \u2014 watching covers them.</p>`;
+  }
+}
+
+function startReview() {
+  const due = (state.srsQueue?.due || []).slice();
+  if (!due.length) return;
+  state.reviewSession = { queue: due, index: 0, total: due.length, shownAt: 0 };
+  const dialog = $('reviewDialog');
+  if (!dialog.open) dialog.showModal();
+  showReviewCard();
+}
+
+function showReviewCard() {
+  const session = state.reviewSession;
+  if (!session) return;
+  const row = session.queue[session.index];
+  if (!row) return endReview();
+  $('reviewProgress').textContent = `${session.index + 1} of ${session.total}`;
+  const context = row.context || {};
+  $('reviewBody').innerHTML = `<div class="review-prompt"><strong>${escapeHtml(row.lemma)}</strong>${
+    context.sentence ? `<p class="review-sentence">${escapeHtml(context.sentence)}</p>` : ''}${
+    context.title ? `<p class="fineprint">${escapeHtml(context.title)}</p>` : ''}</div>
+    <div class="review-answer" hidden>
+      ${row.reading ? `<p class="word-reading">${escapeHtml(row.reading)}</p>` : ''}
+      ${row.glossary ? `<p>${escapeHtml(row.glossary)}</p>` : '<p class="fineprint">No glossary stored for this word.</p>'}
+      ${row.pitch ? `<p class="fineprint">${escapeHtml(row.pitch)}</p>` : ''}
+      <p class="fineprint">seen ${row.passive_since_review} time${row.passive_since_review === 1 ? '' : 's'} since last review \u00b7 ${row.distinct_contexts} context${row.distinct_contexts === 1 ? '' : 's'}</p>
+    </div>`;
+  $('reviewGrades').hidden = true;
+  $('revealAnswerBtn').hidden = false;
+  session.shownAt = Date.now();
+}
+
+function revealAnswer() {
+  const answer = document.querySelector('#reviewBody .review-answer');
+  if (answer) answer.hidden = false;
+  $('revealAnswerBtn').hidden = true;
+  $('reviewGrades').hidden = false;
+}
+
+async function gradeReview(rating) {
+  const session = state.reviewSession;
+  if (!session) return;
+  const row = session.queue[session.index];
+  await post('/api/srs/review', {
+    key: row.key, rating: Number(rating),
+    duration_ms: Math.min(60000, Date.now() - (session.shownAt || Date.now())),
+  });
+  session.index += 1;
+  if (session.index >= session.queue.length) endReview();
+  else showReviewCard();
+}
+
+function endReview() {
+  state.reviewSession = null;
+  const dialog = $('reviewDialog');
+  if (dialog.open) dialog.close();
+  loadSrs().catch(() => {});
+  loadState().then(renderLearning).catch(() => {});
+}

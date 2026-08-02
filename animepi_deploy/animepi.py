@@ -126,8 +126,9 @@ def load_config(path):
     media.setdefault("rendition_cache_dir", str(Path(cfg["library_dir"]).parent / ".animepi_renditions"))
     media.setdefault("rendition_cache_gb", 100)
     media.setdefault("cache_high_water_percent", 80)
-    media.setdefault("interactive_profile", "720p-superfast")
     media.setdefault("interactive_threads", 3)
+    media.setdefault("max_temp_c", 78)
+    media.setdefault("resume_temp_c", 70)
     subtitle_sync = cfg.setdefault("subtitle_sync", {})
     subtitle_sync.setdefault("whisper_binary", "/home/pi/animepi/vendor/whisper.cpp/build/bin/whisper-cli")
     subtitle_sync.setdefault("model", "/home/pi/animepi/models/ggml-small-q5_1.bin")
@@ -169,7 +170,6 @@ def write_template(path):
             "rendition_cache_dir": "/mnt/hdd/.animepi_renditions",
             "rendition_cache_gb": 100,
             "cache_high_water_percent": 80,
-            "interactive_profile": "720p-superfast",
             "interactive_threads": 3,
             "max_temp_c": 78,
             "resume_temp_c": 70,
@@ -1492,7 +1492,6 @@ def run_postprocess(cfg, session, scope_dirs=None, full=False):
         embedded subtitle tracks  ->  sidecar files + WebVTT
         jimaku                    ->  Japanese subtitle tracks
         convert                   ->  WebVTT for every sidecar
-        canonical migration       ->  one verified browser-playable MP4
         AniList                   ->  cover art / metadata
         manifest                  ->  rewrite manifest.json
     """
@@ -1502,26 +1501,24 @@ def run_postprocess(cfg, session, scope_dirs=None, full=False):
         return
     try:
         import animepi_subs
-        import animepi_media
+        import animepi_web
     except Exception as e:  # noqa
         print(f"  postprocess unavailable: {e}")
         return
 
-    # 1. Queue canonical migration. The low-priority conversion worker owns the
-    #    CPU-heavy pass, so acquisition and subtitle extraction stay responsive.
-    try:
-        animepi_media.build_web_copies(cfg, roots=roots)
-    except Exception as e:  # noqa
-        print(f"  media conversion error: {e}")
+    app_state = animepi_web.load_state(cfg)
+    settings = app_state.get("settings", {})
+    automation = settings.get("automation", {})
 
-    # 2. Embedded subtitle tracks -> sidecar files (+ VTT).
-    try:
-        animepi_subs.extract_embedded_subs(cfg, roots=roots, rebuild=False)
-    except Exception as e:  # noqa
-        print(f"  extract subs error: {e}")
+    # 1. Embedded subtitle tracks -> sidecar files (+ VTT).
+    if automation.get("auto_extract", True):
+        try:
+            animepi_subs.extract_embedded_subs(cfg, roots=roots, rebuild=False)
+        except Exception as e:  # noqa
+            print(f"  extract subs error: {e}")
 
-    # 3. Japanese subtitles from jimaku.
-    if cfg.get("jimaku_token") and not full:
+    # 2. Japanese subtitles from Jimaku.
+    if automation.get("auto_jimaku", False) and cfg.get("jimaku_token"):
         dirs = [p for p in lib.iterdir() if p.is_dir()] if full else roots
         for d in dirs:
             tracked = _tracked_for_dir(cfg, d.name)
@@ -1533,22 +1530,21 @@ def run_postprocess(cfg, session, scope_dirs=None, full=False):
             except Exception as e:  # noqa
                 print(f"  jimaku {title} error: {e}")
 
-    # 4. Make sure every SRT/ASS sidecar has a browser-readable VTT.
-    try:
-        animepi_subs.convert_existing_sidecars(cfg, roots=roots, rebuild=False)
-    except Exception as e:  # noqa
-        print(f"  convert subs error: {e}")
+    # 3. Make sure every SRT/ASS sidecar has a browser-readable VTT.
+    if automation.get("auto_extract", True):
+        try:
+            animepi_subs.convert_existing_sidecars(cfg, roots=roots, rebuild=False)
+        except Exception as e:  # noqa
+            print(f"  convert subs error: {e}")
 
-    # 5. AniList cover art / metadata.
-    try:
-        import animepi_web
-        app_state = animepi_web.load_state(cfg)
-        if app_state.get("settings", {}).get("allow_anilist", True):
+    # 4. AniList cover art / metadata.
+    if automation.get("auto_artwork", True) and settings.get("allow_anilist", True):
+        try:
             animepi_web.refresh_artwork(cfg, app_state, only_missing=not full)
-    except Exception as e:  # noqa
-        print(f"  artwork error: {e}")
+        except Exception as e:  # noqa
+            print(f"  artwork error: {e}")
 
-    # 6. Rewrite the manifest the frontend reads.
+    # 5. Rewrite the manifest the frontend reads.
     build_manifest(cfg)
 
 

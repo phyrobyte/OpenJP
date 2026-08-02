@@ -137,34 +137,6 @@ class SubtitleAlignmentTests(unittest.TestCase):
         self.assertAlmostEqual(transform.apply(300_000), 301_400, delta=180)
 
 
-class AnkiContractTests(unittest.TestCase):
-    def test_capability_contract_accepts_managed_schema_and_existing_mapping(self):
-        profile = {"anki_devices": {"dev": {"id": "dev", "revoked": False}}}
-        learning.ensure_profile(profile)
-        learning.record_capabilities(profile, "dev", {
-            "protocol_version": 2,
-            "models": [
-                {"name": "AnimePi Immersion", "fields": ["Sentence", "Expression", "Meaning", "AnimePiID"]},
-                {"name": "Snow", "fields": ["Front", "Back"]},
-            ],
-            "decks": [{"name": "AnimePi Immersion"}, {"name": "Snow"}],
-        })
-        self.assertTrue(learning.anki_target_status(
-            profile, "AnimePi Immersion", "AnimePi Immersion", {"Sentence": "x"}
-        )["valid"])
-        self.assertTrue(learning.anki_target_status(profile, "Snow", "Snow", {"Front": "x"})["valid"])
-        self.assertFalse(learning.anki_target_status(profile, "Missing", "Snow", {"Front": "x"})["valid"])
-
-    def test_outbox_leases_and_blocks_permanent_schema_errors(self):
-        profile = {}
-        item = learning.queue_note(profile, {"lemma": "見る", "fields": {"Front": "見る"}}, now=100)
-        leased = learning.pending_notes(profile, 3, device_id="dev", now=101)
-        self.assertEqual(leased[0]["status"], "leased")
-        result = learning.record_export_result(profile, item["id"], {
-            "ok": False, "error": "None of the configured AnimePi fields exist in this note type.",
-        })
-        self.assertEqual(result["status"], "blocked")
-
 
 class WebVisualContractTests(unittest.TestCase):
     def test_reformed_surfaces_keep_the_original_component_language(self):
@@ -177,9 +149,9 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn('class="episode-menu-popover"', index)
         self.assertIn('id="onboardingView"', index)
         self.assertIn('id="startOnboardingBtn"', index)
-        self.assertEqual(index.count('data-onboarding-step="'), 6)
+        self.assertEqual(index.count('data-onboarding-step="'), 5)
         learning_view = index.split('<section id="learningView"', 1)[1].split('<section id="settingsView"', 1)[0]
-        self.assertEqual(learning_view.count('class="panel page-panel'), 4)
+        self.assertEqual(learning_view.count('class="panel page-panel'), 6)
         self.assertNotIn('class="learning-band', learning_view)
         self.assertIn(".subtitle-track-row.selected { border-color: var(--pink); }", styles)
         self.assertIn("overflow: visible;", styles.split(".player-tools {", 1)[1].split("}", 1)[0])
@@ -191,6 +163,8 @@ class WebVisualContractTests(unittest.TestCase):
         self.assertIn("cacheRecentProgress();", app)
         self.assertIn("async function advanceOnboarding", app)
         self.assertIn("/api/onboarding/", app)
+        self.assertIn("/api/learning/episode-plan", app)
+        self.assertIn("showPrimers(ep, state.episodePlan.primers)", app)
         self.assertIn("document.querySelector('.transcript').hidden = false;", app)
         self.assertNotIn('#playerView[data-subtitle-mode="overlay"] .player-shell', styles)
 

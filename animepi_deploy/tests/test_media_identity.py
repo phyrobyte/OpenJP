@@ -17,23 +17,6 @@ class MediaIdentityTests(unittest.TestCase):
         self.assertEqual(animepi_web.hevc_codec_string("Main", 120), "hvc1.1.6.L120.B0")
         self.assertEqual(animepi_web.hevc_codec_string("Main 10", 150), "hvc1.2.4.L150.B0")
 
-    def test_direct_stream_identity_changes_with_source_and_rejects_escape(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            lib = root / "library"
-            lib.mkdir()
-            media = lib / "episode.mkv"
-            media.write_bytes(b"first")
-            cfg = {"library_dir": str(lib)}
-            source, first_key, output = animepi_web.direct_stream_identity(cfg, media.name)
-            self.assertEqual(source, media.resolve())
-            self.assertEqual(output.parent, (root / ".animepi_stream_cache").resolve())
-            media.write_bytes(b"a changed source")
-            _, second_key, _ = animepi_web.direct_stream_identity(cfg, media.name)
-            self.assertNotEqual(first_key, second_key)
-            with self.assertRaises(ValueError):
-                animepi_web.direct_stream_identity(cfg, "../outside.mkv")
-
     @mock.patch("animepi_web.browser_media_status")
     def test_direct_stream_only_accepts_supported_hevc_pixel_formats(self, media_status):
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,20 +175,6 @@ class MediaIdentityTests(unittest.TestCase):
             status = animepi_web.browser_media_status(media, probe=False, cfg={"library_dir": str(lib)})
             self.assertTrue(status["playable"])
             run.assert_not_called()
-
-    def test_conversion_queue_is_idempotent_and_prioritizes_latest_request(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            lib = Path(tmp)
-            first = lib / "one.mkv"
-            second = lib / "two.mkv"
-            first.touch()
-            second.touch()
-            cfg = {"library_dir": str(lib)}
-            animepi_web.queue_media_conversion(cfg, first.name)
-            animepi_web.queue_media_conversion(cfg, second.name)
-            animepi_web.queue_media_conversion(cfg, first.name)
-            queued = animepi_web.load_json(lib / ".animepi_media_queue.json", [])
-            self.assertEqual([item["video"] for item in queued], [first.name, second.name])
 
     def test_anilist_id_query_uses_valid_graphql(self):
         class Response:

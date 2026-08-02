@@ -14,8 +14,10 @@ import mimetypes
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -31,6 +33,7 @@ import animepi_learning as learning
 import animepi_social as social
 from animepi_app.jobs import JobRepository
 from animepi_app.media import MediaRepository
+from animepi_app import srs
 from animepi_app.storage import repositories
 from animepi_app.subtitles import SubtitleRepository, parse_subtitle, render_vtt, transform_from_record
 
@@ -47,9 +50,6 @@ MANIFEST_CACHE = {
 MEDIA_PROBE_CACHE = {}
 MEDIA_INDEX_CACHE = {"path": None, "mtime_ns": None, "value": {}}
 SUBTITLE_LANGUAGE_CACHE = {}
-DIRECT_STREAM_JOBS = {}
-DIRECT_STREAM_LOCK = threading.RLock()
-DIRECT_STREAM_SEMAPHORE = threading.Semaphore(1)
 ON_DEMAND_LOCK = threading.RLock()
 PAIR_FAILURES = {}
 AUTH_FAILURES = {}
@@ -171,7 +171,7 @@ def ensure_learning_profile(prof):
     return learning.ensure_profile(prof)
 
 
-ONBOARDING_STEPS = ("learning", "playback", "subtitles", "dictionary", "anki", "ready")
+ONBOARDING_STEPS = ("learning", "playback", "subtitles", "dictionary", "ready")
 
 
 def default_onboarding(status="available"):
@@ -257,18 +257,12 @@ def session_hash(token):
 def public_state(data, pid):
     """Return only the signed-in user's profile and non-secret app state."""
     profile = json.loads(json.dumps(profile_for(data, pid)))
-    profile.pop("anki_reviews", None)
-    profile.pop("anki_review_order", None)
-    profile.pop("anki_pairings", None)
+    # Review history is large and only ever consumed via /api/srs/*.
+    profile.pop("review_log", None)
     # The dashboard receives its 50 useful rows from /api/learning/summary.
     # Shipping the full evidence map here duplicated more than a megabyte on
     # established profiles and blocked every initial view behind that transfer.
     profile.pop("word_stats", None)
-    for device in profile.get("anki_devices", {}).values():
-        device.pop("token_hash", None)
-    for item in profile.get("anki_outbox", []):
-        for media in item.get("note", {}).get("media", []):
-            media.pop("data", None)
     return {
         "version": data.get("version", 3),
         "settings": data.get("settings", {}),
@@ -497,7 +491,6 @@ def default_state():
             "default_subtitle": "ja",
             "subtitle_scale": 1,
             "global_subtitle_offset_ms": 0,
-            "show_transcript": True,
             "remember_progress": True,
             "show_library_extras": False,
             "hidden_series": [],
@@ -518,13 +511,6 @@ def default_state():
                 "auto_extract": True,
                 "auto_jimaku": False,
                 "auto_artwork": True,
-            },
-            "anki": {
-                "deck": "AnimePi Immersion",
-                "model": "AnimePi Immersion",
-                "front_field": "Sentence",
-                "back_field": "Meaning",
-                "auto_cards": False,
             },
         },
         "profiles": {"default": new_profile("default", "Default")},
@@ -784,29 +770,6 @@ def hevc_codec_string(profile, level):
     return f"hvc1.{profile_id}.L{max(0, int(level or 0))}.B0"
 
 
-def direct_stream_cache_dir(cfg):
-    configured = cfg.get("media", {}).get("direct_stream_cache_dir")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return (Path(cfg["library_dir"]).resolve().parent / ".animepi_stream_cache").resolve()
-
-
-def direct_stream_identity(cfg, video_rel):
-    lib = Path(cfg["library_dir"]).resolve()
-    source = (lib / str(video_rel or "")).resolve()
-    try:
-        source.relative_to(lib)
-    except ValueError as exc:
-        raise ValueError("Media path is outside the library.") from exc
-    if not source.is_file():
-        raise FileNotFoundError("Episode source was not found.")
-    stat = source.stat()
-    digest = hashlib.sha256(
-        f"{source.relative_to(lib)}\0{stat.st_size}\0{stat.st_mtime_ns}".encode("utf-8")
-    ).hexdigest()
-    return source, digest, direct_stream_cache_dir(cfg) / f"{digest}.mp4"
-
-
 def direct_stream_status(cfg, video_rel, source_status=None):
     status = source_status or browser_media_status(
         Path(cfg["library_dir"]) / video_rel, probe=True, cfg=cfg
@@ -831,68 +794,6 @@ def direct_stream_status(cfg, video_rel, source_status=None):
         "reason": "managed_rendition",
         "media_version": rendition.get("id", ""),
     }
-
-
-def evict_direct_stream_cache(cfg, keep=None):
-    cache = direct_stream_cache_dir(cfg)
-    if not cache.exists():
-        return
-    limit = max(256, int(cfg.get("media", {}).get("direct_stream_cache_mb", 2048))) * 1024 * 1024
-    files = sorted(
-        (path for path in cache.glob("*.mp4") if path.is_file() and path != keep),
-        key=lambda path: path.stat().st_mtime,
-    )
-    total = sum(path.stat().st_size for path in files) + (keep.stat().st_size if keep and keep.exists() else 0)
-    for path in files:
-        if total <= limit:
-            break
-        size = path.stat().st_size
-        path.unlink(missing_ok=True)
-        total -= size
-
-
-def build_direct_stream(cfg, video_rel, key, source, output):
-    tmp = output.with_suffix(".part.mp4")
-    DIRECT_STREAM_SEMAPHORE.acquire()
-    try:
-        cache = output.parent
-        cache.mkdir(parents=True, exist_ok=True)
-        source_status = browser_media_status(source, probe=True, cfg=cfg)
-        if source_status.get("video_codec") != "hevc":
-            raise RuntimeError("Direct streaming currently supports HEVC sources only.")
-        audio_index = source_status.get("audio_index")
-        audio_map = f"0:{audio_index}?" if audio_index is not None else "0:a:0?"
-        command = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning", "-i", str(source),
-            "-map", "0:v:0", "-map", audio_map, "-c:v", "copy", "-tag:v", "hvc1",
-        ]
-        if source_status.get("audio_codec") in ("", "aac"):
-            command += ["-c:a", "copy"]
-        else:
-            command += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
-        command += ["-sn", "-dn", "-map_metadata", "-1", "-movflags", "+faststart", str(tmp)]
-        subprocess.run(command, capture_output=True, text=True, timeout=30 * 60, check=True)
-        result = browser_media_status(tmp, probe=True, cfg=None)
-        if (
-            result.get("video_codec") != "hevc" or result.get("audio_codec") not in ("", "aac")
-            or result.get("codec_tag") != "hvc1"
-        ):
-            raise RuntimeError("Direct stream verification failed.")
-        tolerance = max(2.0, float(source_status.get("duration") or 0) * 0.015)
-        if abs(float(source_status.get("duration") or 0) - float(result.get("duration") or 0)) > tolerance:
-            raise RuntimeError("Direct stream duration verification failed.")
-        tmp.replace(output)
-        evict_direct_stream_cache(cfg, keep=output)
-        with DIRECT_STREAM_LOCK:
-            DIRECT_STREAM_JOBS[key] = {"state": "ready", "updated": int(time.time())}
-    except Exception as exc:
-        tmp.unlink(missing_ok=True)
-        with DIRECT_STREAM_LOCK:
-            DIRECT_STREAM_JOBS[key] = {
-                "state": "failed", "error": str(exc)[:300], "updated": int(time.time()),
-            }
-    finally:
-        DIRECT_STREAM_SEMAPHORE.release()
 
 
 def request_direct_stream(cfg, video_rel):
@@ -1377,23 +1278,6 @@ def storage_plan(cfg, app_state, pid):
     }
 
 
-def queue_media_conversion(cfg, video_rel):
-    lib = Path(cfg["library_dir"]).resolve()
-    source = safe_join(lib, video_rel)
-    if source is None or not source.is_file() or source.suffix.lower() not in (".mkv", ".mp4", ".m4v"):
-        raise ValueError("Episode source was not found.")
-    if source.name.endswith((".web.mp4", ".part.mp4")):
-        raise ValueError("Generated media cannot be queued as a source.")
-    path = lib / ".animepi_media_queue.json"
-    with Path("/tmp/animepi-media-queue.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        queue = load_json(path, [])
-        queue = [item for item in queue if isinstance(item, dict) and item.get("video") != video_rel]
-        queue.insert(0, {"video": video_rel, "created": int(time.time())})
-        save_json(path, queue[:100])
-    return queue[0]
-
-
 def apply_storage_actions(cfg, app_state, pid, selected):
     plan = storage_plan(cfg, app_state, pid)
     available = {item["id"]: item for item in plan["candidates"]}
@@ -1669,28 +1553,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Too many authentication attempts. Try again later."}, status=429)
         return True
 
-    def bearer_token(self):
-        value = self.headers.get("Authorization", "")
-        return value[7:].strip() if value.lower().startswith("bearer ") else ""
-
-    def bridge_context(self):
-        token = self.bearer_token()
-        if not token:
-            return None
-        app_state = load_state(self.cfg)
-        for pid, prof in app_state.get("profiles", {}).items():
-            device = learning.authenticate_device(prof, token)
-            if device:
-                return app_state, pid, prof, device
-        return None
-
-    def require_bridge(self):
-        context = self.bridge_context()
-        if context:
-            return context
-        self.send_json({"error": "Invalid or revoked AnimePi bridge token."}, status=401)
-        return None
-
     def profile_id(self, app_state=None):
         account = self.authenticated_account(app_state)
         if not account:
@@ -1701,15 +1563,13 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         try:
-            if path == "/api/anki-bridge/outbox":
-                self.bridge_outbox(parsed)
-            elif path in ("/", "/index.html") or is_app_route(path):
+            if path in ("/", "/index.html") or is_app_route(path):
                 self.send_static(APP_DIR / "index.html")
             elif path.startswith("/static/"):
                 self.send_static(APP_DIR / path[len("/static/"):])
             elif path == "/api/auth/status":
                 self.auth_status()
-            elif path.startswith(("/api/", "/media/", "/stream/", "/hls/")) and not self.require_auth():
+            elif path.startswith(("/api/", "/media/", "/hls/")) and not self.require_auth():
                 return
             elif path.startswith("/api/profile/avatar/"):
                 self.send_avatar(path[len("/api/profile/avatar/"):])
@@ -1744,19 +1604,16 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.send_json({"onboarding": ensure_onboarding_profile(prof), "steps": list(ONBOARDING_STEPS)})
             elif path == "/api/system":
                 self.send_json(system_telemetry(self.cfg))
+            elif path == "/api/srs/due":
+                qs = parse_qs(parsed.query)
+                self.srs_due(qs.get("video", [""])[0], int(qs.get("limit", ["20"])[0] or 20))
+            elif path == "/api/srs/summary":
+                self.srs_summary()
             elif path == "/api/learning/summary":
                 app_state = load_state(self.cfg)
                 prof = profile_for(app_state, self.profile_id(app_state))
                 version = parse_qs(parsed.query).get("version", ["3"])[0]
                 self.send_json(self.learning_summary_v2(prof) if version == "2" else self.learning_summary(prof))
-            elif path == "/api/anki-bridge/status":
-                app_state = load_state(self.cfg)
-                prof = profile_for(app_state, self.profile_id(app_state))
-                self.send_json(self.bridge_status(prof))
-            elif path == "/api/anki-bridge/export":
-                app_state = load_state(self.cfg)
-                prof = profile_for(app_state, self.profile_id(app_state))
-                self.send_json({"reviews": list(prof.get("anki_reviews", {}).values()), "metrics": learning.srs_metrics(prof)})
             elif path == "/api/config":
                 self.send_json(public_config(self.cfg))
             elif path == "/api/anilist/search":
@@ -1823,8 +1680,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.send_json(result or {"error": "Subtitle synchronization not found."}, status=200 if result else 404)
             elif path.startswith("/media/"):
                 self.send_media(path[len("/media/"):])
-            elif path.startswith("/stream/"):
-                self.send_stream(path[len("/stream/"):])
             elif path.startswith("/hls/"):
                 self.send_hls(path[len("/hls/"):])
             else:
@@ -1862,10 +1717,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             if path in admin_paths and not self.require_admin():
                 return
             self.send_media(path[len("/media/"):], send_body=False)
-        elif path.startswith("/stream/"):
-            if not self.require_auth():
-                return
-            self.send_stream(path[len("/stream/"):], send_body=False)
         elif path.startswith("/hls/"):
             if not self.require_auth():
                 return
@@ -1884,12 +1735,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 return
             elif path == "/api/auth/logout":
                 self.logout_account()
-                return
-            elif path == "/api/anki-bridge/pair":
-                self.bridge_pair()
-                return
-            elif path in ("/api/anki-bridge/reviews", "/api/anki-bridge/snapshot", "/api/anki-bridge/heartbeat", "/api/anki-bridge/capabilities", "/api/anki-bridge/unpair") or (path.startswith("/api/anki-bridge/outbox/") and path.endswith("/result")):
-                self.bridge_device_post(path)
                 return
             if not self.require_auth():
                 return
@@ -1946,8 +1791,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.apply_storage()
             elif path == "/api/progress":
                 self.save_progress()
-            elif path == "/api/subtitle-offset":
-                self.save_subtitle_offset()
             elif path == "/api/subtitle-sync/jobs":
                 self.queue_subtitle_sync()
             elif path == "/api/subtitle-sync/adjustment":
@@ -1960,30 +1803,24 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.mutate_subtitle_adjustment("undo")
             elif path == "/api/subtitle-sync/recompute":
                 self.recompute_subtitle_sync()
-            elif path == "/api/cards":
-                self.save_card()
             elif path == "/api/known-words":
                 self.save_known_word()
             elif path == "/api/word-events":
                 self.save_word_events()
             elif path == "/api/word-status":
                 self.save_word_status()
+            elif path == "/api/srs/mine":
+                self.srs_mine()
+            elif path == "/api/srs/review":
+                self.srs_review()
             elif path == "/api/learning/episode-plan":
                 self.create_episode_plan()
             elif path == "/api/learning/events":
                 self.save_learning_events()
             elif path == "/api/learning/episode-summary":
                 self.save_episode_summary()
-            elif path == "/api/learning/anki-queue":
-                self.queue_anki_note()
             elif path == "/api/learning/media":
                 self.create_learning_media()
-            elif path == "/api/anki-bridge/pairing-code":
-                self.bridge_pairing_code()
-            elif path == "/api/anki-bridge/revoke":
-                self.bridge_revoke()
-            elif path == "/api/anki-bridge/delete-telemetry":
-                self.bridge_delete_telemetry()
             elif path == "/api/immersion":
                 self.save_immersion()
             elif path == "/api/sources":
@@ -2285,36 +2122,20 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             prof_settings = prof.setdefault("settings", {})
             personal_keys = {
                 "subtitle_mode", "default_subtitle", "subtitle_scale", "global_subtitle_offset_ms",
-                "show_transcript", "pause_on_cue", "remember_progress", "auto_next",
-                "prefer_external_player", "daily_goal_minutes", "furigana", "pitch_color",
-                "word_lookup", "dict_css", "anki", "show_library_extras", "hidden_series",
+                "pause_on_cue", "remember_progress", "auto_next", "daily_goal_minutes",
+                "furigana", "pitch_color",
+                "word_lookup", "dict_css", "show_library_extras", "hidden_series",
                 "dictionary_sources", "dictionary_links", "learning_flags", "learning_mode",
             }
             for key, value in body.items():
                 if not is_admin and key not in personal_keys:
                     raise PermissionError(f"Administrator access is required to change {key}.")
-                if key == "learning_flags" and isinstance(value, dict):
-                    flags = prof.setdefault("learning_flags", {})
-                    for flag in ("interventions", "anki_telemetry", "anki_outbox", "aci_shadow"):
-                        if flag in value:
-                            flags[flag] = bool(value[flag])
-                    continue
                 if key == "jimaku_token":
                     if value:
                         cfg["jimaku_token"] = value
                     continue
                 if key in ("poll_interval", "watch_interval"):
                     cfg[key] = int(value)
-                    continue
-                if key == "media" and isinstance(value, dict):
-                    media = cfg.setdefault("media", {})
-                    media.update({
-                        "replace_original": True,
-                        "max_height": max(480, min(1080, int(value.get("max_height", media.get("max_height", 720))))),
-                        "crf": max(20, min(30, int(value.get("crf", media.get("crf", 24))))),
-                        "max_episode_minutes": max(20, min(180, int(value.get("max_episode_minutes", media.get("max_episode_minutes", 50))))),
-                        "cpu_cores": str(media.get("cpu_cores", "0,1")),
-                    })
                     continue
                 target = prof_settings if key in personal_keys else settings
                 if isinstance(value, dict) and isinstance(target.get(key), dict):
@@ -2348,27 +2169,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 mode = re.sub(r"[^a-z0-9_-]", "", str(body.get("mode") or "unknown").lower())[:60] or "unknown"
                 prof["immersion_days"][day] = int(prof["immersion_days"].get(day, 0)) + delta
                 prof["immersion_modes"][mode] = int(prof["immersion_modes"].get(mode, 0)) + delta
-            save_state(cfg, app_state)
-        self.send_json({"ok": True})
-
-    def save_subtitle_offset(self):
-        body = self.read_json_body()
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            prof = profile_for(app_state, self.profile_id(app_state))
-            prof.setdefault("subtitle_offsets", {})[body["video"]] = int(body.get("offset_ms", 0))
-            save_state(cfg, app_state)
-        self.send_json({"ok": True})
-
-    def save_card(self):
-        body = self.read_json_body()
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            prof = profile_for(app_state, self.profile_id(app_state))
-            body["created"] = int(time.time())
-            prof.setdefault("cards", []).append(body)
             save_state(cfg, app_state)
         self.send_json({"ok": True})
 
@@ -2576,31 +2376,17 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         }
         srs = learning.srs_metrics(prof)
         limit = learning.adaptive_card_limit(prof)
-        outbox = prof.get("anki_outbox", [])
-        devices = [item for item in prof.get("anki_devices", {}).values() if not item.get("revoked")]
         return {
             "version": 2, "stages": stages, "evidence": evidence, "srs": srs,
             "adaptive_card_limit": limit,
-            "adaptive_decision": f"Up to {limit} contextual cards available today" if limit else "New cards paused",
-            "outbox": {
-                "pending": sum(item.get("status") in ("pending", "retry", "leased") for item in outbox),
-                "created": sum(item.get("status") == "created" for item in outbox),
-                "failed": sum(item.get("status") in ("failed", "blocked") for item in outbox),
-            },
-            "bridge": {"devices": len(devices), "last_seen": max([int(item.get("last_seen", 0)) for item in devices] or [0])},
-            "causal": {}, "flags": prof.get("learning_flags", {}),
+            "adaptive_decision": f"Up to {limit} new cards available today" if limit else "New cards paused",
+            "flags": prof.get("learning_flags", {}),
         }
 
     def learning_summary(self, prof):
         now = int(time.time())
         today_key = time.strftime("%Y-%m-%d", time.localtime(now))
         srs = learning.srs_metrics(prof)
-        devices = [item for item in prof.get("anki_devices", {}).values() if not item.get("revoked")]
-        outbox = prof.get("anki_outbox", [])
-        outbox_counts = {
-            state: sum(item.get("status") == state for item in outbox)
-            for state in ("pending", "leased", "created", "blocked", "retry", "failed")
-        }
         progress = sorted(
             ({"video": video, **item} for video, item in prof.get("progress", {}).items()),
             key=lambda item: int(item.get("updated", 0)), reverse=True,
@@ -2634,33 +2420,107 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             stamp = now - offset * 86400
             key = time.strftime("%Y-%m-%d", time.localtime(stamp))
             weekly.append({"date": key, "seconds": int(prof.get("immersion_days", {}).get(key, 0))})
-        telemetry_query = str((prof.get("settings") or {}).get("anki", {}).get("telemetry_query") or "tag:AnimePi")
+        # Acquisition funnel: the five-stage ladder, which the learning page
+        # renders directly. Counted here so the client never has to walk the
+        # full word_stats map.
+        funnel = {state: 0 for state in learning.WORD_STATES}
+        for item in prof.get("word_stats", {}).values():
+            state = item.get("status")
+            if state in funnel:
+                funnel[state] += 1
         return {
             "version": 3,
             "today": {
                 "immersion_seconds": int(prof.get("immersion_days", {}).get(today_key, 0)),
                 "goal_minutes": int((prof.get("settings") or {}).get("daily_goal_minutes", 60)),
                 "reviews_due": srs.get("due", 0),
-                "pending_cards": outbox_counts["pending"] + outbox_counts["retry"] + outbox_counts["leased"],
-                "blocked_cards": outbox_counts["blocked"] + outbox_counts["failed"],
                 "continue": progress[0] if progress else None,
             },
             "weekly_immersion": weekly,
             "recent_vocabulary": vocabulary,
             "recent_episodes": progress[:10],
-            "anki": {
-                "connected": bool(devices), "devices": len(devices),
-                "last_sync": max([int(item.get("last_seen", 0)) for item in devices] or [0]),
-                "due": srs.get("due", 0), "reviews_7d": srs.get("reviews_7d", 0),
-                "outbox": outbox_counts, "telemetry_query": telemetry_query,
-                "query_matches": srs.get("reviews_30d", 0),
-                "configuration_error": "" if devices else "Pair the AnimePi Anki add-on to import mined cards.",
-            },
-            # Compatibility fields remain for clients from the previous release.
+            "funnel": funnel,
             "srs": srs,
-            "outbox": {"pending": outbox_counts["pending"] + outbox_counts["retry"],
-                       "created": outbox_counts["created"], "failed": outbox_counts["failed"]},
         }
+
+    # --- native SRS -----------------------------------------------------
+
+    def _upcoming_word_keys(self, video):
+        """Word keys the given episode is expected to cover.
+
+        Derived from contexts we have already recorded for that video rather
+        than by re-parsing subtitles: for an episode you have watched before
+        this is exact, and for an unwatched one it is empty, which simply
+        means nothing gets deferred and every due word is offered normally.
+        """
+        if not video:
+            return set()
+        app_state = load_state(self.cfg)
+        prof = profile_for(app_state, self.profile_id(app_state))
+        keys = set()
+        for key, item in (prof.get("word_stats") or {}).items():
+            for context in item.get("contexts") or []:
+                if context.get("video") == video:
+                    keys.add(key)
+                    break
+        return keys
+
+    def srs_due(self, video="", limit=20):
+        app_state = load_state(self.cfg)
+        prof = profile_for(app_state, self.profile_id(app_state))
+        queue = learning.due_queue(
+            prof, upcoming_words=self._upcoming_word_keys(video),
+            limit=max(1, min(100, int(limit or 20))),
+        )
+        queue["video"] = video
+        self.send_json(queue)
+
+    def srs_summary(self):
+        app_state = load_state(self.cfg)
+        prof = profile_for(app_state, self.profile_id(app_state))
+        self.send_json({
+            "funnel": learning.acquisition_funnel(prof),
+            "metrics": learning.srs_metrics(prof),
+            "new_card_limit": learning.adaptive_card_limit(prof),
+        })
+
+    def srs_mine(self):
+        body = self.read_json_body()
+        cfg = self.cfg
+        with STATE_LOCK:
+            app_state = load_state(cfg)
+            pid = self.profile_id(app_state)
+            prof = profile_for(app_state, pid)
+            result = learning.mine_word(prof, body)
+            save_state(cfg, app_state)
+        learning.append_event(cfg, pid, {
+            "kind": "card_approved", "lemma": result["word"].get("lemma", ""),
+            "reading": result["word"].get("reading", ""), "pos": result["word"].get("pos", ""),
+            "title": body.get("title", ""), "video": body.get("video", ""),
+        })
+        self.send_json({"ok": True, "key": result["key"], "card": result["card"]})
+
+    def srs_review(self):
+        body = self.read_json_body()
+        rating = int(body.get("rating") or 0)
+        if rating not in srs.RATINGS:
+            raise ValueError("rating must be 1 (again), 2 (hard), 3 (good) or 4 (easy).")
+        key = str(body.get("key") or "")
+        duration = body.get("duration_ms")
+        cfg = self.cfg
+        with STATE_LOCK:
+            app_state = load_state(cfg)
+            pid = self.profile_id(app_state)
+            prof = profile_for(app_state, pid)
+            try:
+                result = learning.submit_review(
+                    prof, key, rating,
+                    duration_ms=int(duration) if duration is not None else None,
+                )
+            except KeyError:
+                raise KeyError("No scheduled card for that word.")
+            save_state(cfg, app_state)
+        self.send_json({"ok": True, "card": result["card"]})
 
     def create_episode_plan(self):
         body = self.read_json_body()
@@ -2669,20 +2529,11 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             app_state = load_state(cfg)
             pid = self.profile_id(app_state)
             prof = profile_for(app_state, pid)
-            if not prof.get("learning_flags", {}).get("interventions"):
-                self.send_json({"primers": [], "echoes": [], "max_items": 3, "disabled": True})
-                return
             plan = learning.episode_plan(prof, str(body.get("title") or "")[:160], str(body.get("video") or "")[:500])
             episode = str(body.get("video") or body.get("title") or "")
-            shadow = prof.get("learning_flags", {}).get("aci_shadow")
-            for item in plan["primers"]:
-                item["assignment"] = learning.deterministic_assignment(pid, episode, item["key"])
-            assignments = [{"word_key": item["key"], "assignment": item["assignment"]} for item in plan["primers"]]
-            if shadow:
-                plan["primers"] = [item for item in plan["primers"] if item["assignment"] == "primer"][:3]
             learning.append_event(cfg, pid, {
-                "kind": "episode_plan", "experiment": "primer_exposure_v1", "video": episode,
-                "assignments": assignments,
+                "kind": "episode_plan", "video": episode,
+                "recommended_words": [item["key"] for item in plan["primers"]],
             })
             save_state(cfg, app_state)
         self.send_json(plan)
@@ -2731,37 +2582,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             save_state(cfg, app_state)
         self.send_json({"ok": True, "summary": summary})
 
-    def queue_anki_note(self):
-        body = self.read_json_body()
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            pid = self.profile_id(app_state)
-            prof = profile_for(app_state, pid)
-            if not prof.get("learning_flags", {}).get("anki_outbox"):
-                raise ValueError("The Anki bridge outbox is disabled for this profile.")
-            settings = app_state.get("settings", {}).get("anki", {})
-            body.setdefault("deck", settings.get("deck") or "AnimePi Immersion")
-            body.setdefault("model", settings.get("model") or "AnimePi Immersion")
-            requested_fields = body.get("fields") or {}
-            if body["model"] == "AnimePi Immersion":
-                requested_fields = {
-                    "Sentence": requested_fields.get("Sentence") or requested_fields.get("Front") or body.get("sentence") or body.get("lemma"),
-                    "Expression": body.get("lemma") or body.get("expression"),
-                    "Meaning": requested_fields.get("Meaning") or requested_fields.get("Back") or "",
-                    "AnimePiID": "pending",
-                }
-            target = learning.anki_target_status(
-                prof, body["model"], body["deck"], requested_fields,
-            )
-            if not target["valid"]:
-                self.send_json({"error": target["error"], "anki_schema_required": True}, status=409)
-                return
-            item = learning.queue_note(prof, body)
-            learning.append_event(cfg, pid, {"kind": "anki_queued", "outbox_id": item["id"], **item["word"], **item["source"]})
-            save_state(cfg, app_state)
-        self.send_json({"ok": True, "item": item, "message": "Queued for Anki Desktop."})
-
     def create_learning_media(self):
         body = self.read_json_body()
         video = str(body.get("video") or "")
@@ -2806,145 +2626,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             "mime": "audio/mpeg" if kind == "audio" else "image/jpeg",
             "start": start, "end": end,
         })
-
-    def bridge_pairing_code(self):
-        body = self.read_json_body()
-        proto = "https" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
-        base_url = str(body.get("base_url") or f"{proto}://{self.headers.get('Host', '')}")
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            prof = profile_for(app_state, self.profile_id(app_state))
-            result = learning.create_pairing(prof, base_url)
-            save_state(cfg, app_state)
-        self.send_json(result)
-
-    def bridge_pair(self):
-        body = self.read_json_body()
-        code = str(body.get("code") or "")
-        now = int(time.time())
-        client = self.client_address[0]
-        attempts = [stamp for stamp in PAIR_FAILURES.get(client, []) if now - stamp < 600]
-        if len(attempts) >= 10:
-            self.send_json({"error": "Too many pairing attempts. Try again later."}, status=429)
-            return
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            result = None
-            for prof in app_state.get("profiles", {}).values():
-                digest = hashlib.sha256(code.encode()).hexdigest()
-                pairing = prof.get("anki_pairings", {}).get(digest)
-                if pairing and int(pairing.get("expires", 0)) >= int(time.time()):
-                    result = learning.exchange_pairing(prof, code, body.get("device_name") or "Anki Desktop")
-                    break
-            if not result:
-                attempts.append(now)
-                PAIR_FAILURES[client] = attempts
-                self.send_json({"error": "Pairing code is invalid or expired."}, status=401)
-                return
-            PAIR_FAILURES.pop(client, None)
-            save_state(cfg, app_state)
-        self.send_json(result)
-
-    def bridge_outbox(self, parsed):
-        with STATE_LOCK:
-            context = self.require_bridge()
-            if not context:
-                return
-            app_state, _pid, prof, device = context
-            limit = parse_qs(parsed.query).get("limit", ["3"])[0]
-            notes = json.loads(json.dumps(
-                learning.pending_notes(prof, limit, device_id=device.get("id"))
-            )) if prof.get("learning_flags", {}).get("anki_outbox") else []
-            for item in notes:
-                for media in item.get("note", {}).get("media", []):
-                    target = safe_join(self.library_dir, media.get("path") or "")
-                    if target and target.is_file() and target.stat().st_size <= 2 * 1024 * 1024:
-                        media["data"] = base64.b64encode(target.read_bytes()).decode("ascii")
-            save_state(self.cfg, app_state)
-        self.send_json({"items": notes})
-
-    def bridge_device_post(self, path):
-        body = self.read_json_body()
-        cfg = self.cfg
-        with STATE_LOCK:
-            context = self.require_bridge()
-            if not context:
-                return
-            app_state, pid, prof, device = context
-            if path == "/api/anki-bridge/reviews":
-                if not prof.get("learning_flags", {}).get("anki_telemetry"):
-                    self.send_json({"error": "Anki telemetry is disabled."}, status=403)
-                    return
-                reviews = body.get("reviews") if isinstance(body.get("reviews"), list) else []
-                result = learning.ingest_reviews(prof, reviews)
-                accepted = result.pop("accepted_reviews", [])
-                learning.append_events(cfg, pid, [{"kind": "anki_review", **review} for review in accepted])
-            elif path == "/api/anki-bridge/snapshot":
-                result = {"snapshot": learning.record_snapshot(prof, body), "metrics": learning.srs_metrics(prof)}
-                learning.append_event(cfg, pid, {"kind": "anki_snapshot", **result["snapshot"]})
-            elif path == "/api/anki-bridge/heartbeat":
-                device["version"] = str(body.get("version") or "")[:40]
-                device["anki_version"] = str(body.get("anki_version") or "")[:40]
-                result = {"ok": True, "server_time": int(time.time())}
-            elif path == "/api/anki-bridge/capabilities":
-                result = learning.record_capabilities(prof, device.get("id"), body)
-                db, _documents = repositories(cfg)
-                with db.transaction(immediate=True) as conn:
-                    conn.execute(
-                        """INSERT INTO anki_capabilities(profile_id,device_id,protocol_version,payload,schema_valid,updated_at)
-                           VALUES(?,?,?,?,?,?) ON CONFLICT(profile_id,device_id) DO UPDATE SET
-                           protocol_version=excluded.protocol_version,payload=excluded.payload,
-                           schema_valid=excluded.schema_valid,updated_at=excluded.updated_at""",
-                        (pid, device.get("id"), result["protocol_version"], json.dumps(result),
-                         int(result["managed_schema_valid"]), result["updated"]),
-                    )
-            elif path == "/api/anki-bridge/unpair":
-                device["revoked"] = True
-                result = {"ok": True, "device_id": device.get("id")}
-            else:
-                match = re.fullmatch(r"/api/anki-bridge/outbox/([a-f0-9]{32})/result", path)
-                if not match:
-                    self.send_error(404, "Not found")
-                    return
-                item = learning.record_export_result(prof, match.group(1), body)
-                learning.append_event(cfg, pid, {"kind": "anki_export_result", "outbox_id": item["id"], "status": item["status"]})
-                result = {"ok": True, "item": item}
-            save_state(cfg, app_state)
-        self.send_json(result)
-
-    def bridge_status(self, prof):
-        devices = []
-        for device in prof.get("anki_devices", {}).values():
-            devices.append({k: v for k, v in device.items() if k != "token_hash"})
-        return {"devices": devices, "capabilities": prof.get("anki_capabilities", {}),
-                "summary": self.learning_summary(prof)}
-
-    def bridge_revoke(self):
-        body = self.read_json_body()
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            prof = profile_for(app_state, self.profile_id(app_state))
-            device = prof.get("anki_devices", {}).get(str(body.get("device_id") or ""))
-            if not device:
-                raise KeyError("Unknown bridge device.")
-            device["revoked"] = True
-            save_state(cfg, app_state)
-        self.send_json({"ok": True})
-
-    def bridge_delete_telemetry(self):
-        cfg = self.cfg
-        with STATE_LOCK:
-            app_state = load_state(cfg)
-            prof = profile_for(app_state, self.profile_id(app_state))
-            prof["anki_reviews"] = {}
-            prof["anki_review_order"] = []
-            prof["anki_snapshots"] = []
-            removed = learning.delete_anki_event_history(cfg, self.profile_id(app_state))
-            save_state(cfg, app_state)
-        self.send_json({"ok": True, "removed_events": removed})
 
     def add_source(self):
         body = self.read_json_body()
@@ -3084,10 +2765,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             dedupe_key=task,
         )
         self.send_json({"ok": True, "message": f"{task} queued.", "job": job}, status=202)
-
-    def task(self, args, message):
-        task = Path(args[1]).stem.replace("animepi_", "") if len(args) > 1 else "task"
-        self.queue_task(task, {"legacy_message": message})
 
     def queue_library_renditions(self, limit):
         manifest = enriched_manifest(self.cfg)
@@ -3265,45 +2942,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "message": "Episode queued for browser rendition.",
                         "rendition": rendition, "job": job}, status=202)
 
-    def artwork_task(self):
-        cfg = self.cfg
-        app_state = load_state(cfg)
-        count = refresh_artwork(cfg, app_state)
-        self.log_run("Artwork refreshed.", f"{count} series")
-        self.send_json({"ok": True, "message": f"Artwork refreshed for {count} series."})
-
-    def postprocess_task(self):
-        output = []
-        output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "watch"]))
-        output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "extract"]))
-        cfg = self.cfg
-        app_state = load_state(cfg)
-        if app_state.get("settings", {}).get("automation", {}).get("auto_jimaku") and cfg.get("jimaku_token"):
-            output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "jimaku"]))
-        if app_state.get("settings", {}).get("automation", {}).get("auto_artwork", True):
-            count = refresh_artwork(cfg, app_state)
-            output.append(f"artwork refreshed for {count} series")
-        try:
-            output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi_media.py", "--limit", "1"], timeout=7200))
-        except Exception as exc:
-            output.append(f"media conversion skipped: {exc}")
-        self.log_run("Postprocess complete.", "\n".join(output))
-        self.send_json({"ok": True, "message": "Postprocess complete.", "output": "\n".join(output)[-4000:]})
-
-    def full_automation_task(self):
-        output = []
-        output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "poll"]))
-        output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi.py", "watch"]))
-        output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "extract"]))
-        cfg = self.cfg
-        app_state = load_state(cfg)
-        if cfg.get("jimaku_token"):
-            output.append(run_command(["/usr/bin/python3", "/home/pi/animepi/animepi_subs.py", "jimaku"]))
-        count = refresh_artwork(cfg, app_state)
-        output.append(f"artwork refreshed for {count} series")
-        self.log_run("Full automation complete.", "\n".join(output))
-        self.send_json({"ok": True, "message": "Full automation complete.", "output": "\n".join(output)[-4000:]})
-
     def log_run(self, message, output):
         cfg = self.cfg
         with STATE_LOCK:
@@ -3472,20 +3110,6 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             return
         self.send_file_range(target, send_body=send_body)
 
-    def send_stream(self, requested, send_body=True):
-        if not re.fullmatch(r"[a-f0-9]{64}\.mp4", str(requested or "")):
-            self.send_error(404, "Direct stream not found")
-            return
-        target = direct_stream_cache_dir(self.cfg) / requested
-        if not target.is_file():
-            self.send_error(404, "Direct stream not found")
-            return
-        try:
-            os.utime(target, None)
-        except OSError:
-            pass
-        self.send_file_range(target, send_body=send_body, cache_seconds=3600)
-
     def send_hls(self, requested, send_body=True):
         match = re.fullmatch(r"([a-f0-9]{32})/(index\.m3u8|init\.mp4|segment_\d{5}\.m4s)", requested)
         if not match:
@@ -3584,12 +3208,7 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         return start, min(end, size - 1)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Serve AnimePi web UI and media library.")
-    parser.add_argument("--config", default=DEFAULT_CONFIG)
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8090)
-    args = parser.parse_args()
+def cmd_serve(args):
     cfg = load_config(args.config)
     Path(cfg["library_dir"]).mkdir(parents=True, exist_ok=True)
     httpd = ThreadingHTTPServer((args.host, args.port), AnimePiHandler)
@@ -3601,6 +3220,76 @@ def main():
         pass
     finally:
         httpd.server_close()
+
+
+def cmd_reset_password(args):
+    """The account-recovery escape hatch: resets a password straight on disk
+    via the same load_state/save_state path the server itself uses, so it
+    works even with every account locked out and no server running. Requires
+    only what SSH access already implies — no email/SMS infra to maintain."""
+    cfg = load_config(args.config)
+    with STATE_LOCK:
+        state = load_state(cfg)
+        account = state.get("accounts", {}).get(args.username)
+        if not account:
+            print(f"No such account: {args.username!r}. Known accounts:", file=sys.stderr)
+            for name in sorted(state.get("accounts", {})):
+                print(f"  {name}", file=sys.stderr)
+            raise SystemExit(1)
+        new_password = args.new_password or secrets.token_urlsafe(12)
+        account["password"] = password_record(new_password)
+        save_state(cfg, state)
+    print(f"Password for '{args.username}' has been reset.")
+    if not args.new_password:
+        print(f"Temporary password: {new_password}")
+    print("Log in with it and change it from Settings.")
+
+
+def cmd_list_accounts(args):
+    cfg = load_config(args.config)
+    state = load_state(cfg)
+    accounts = state.get("accounts", {})
+    if not accounts:
+        print("No accounts.")
+        return
+    for username, account in sorted(accounts.items()):
+        role = account.get("role", "learner")
+        profile_id = account.get("profile_id", "")
+        print(f"{username}\trole={role}\tprofile={profile_id}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Serve AnimePi web UI and manage accounts.")
+    parser.add_argument("--config", default=DEFAULT_CONFIG)
+    # Kept on the top-level parser (not just under `serve`) so the existing
+    # systemd unit's `animepi_web.py --host 0.0.0.0 --port 8090` (no
+    # subcommand) keeps working unchanged.
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8090)
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("serve", help="run the web server (default if no command is given)")
+
+    reset = sub.add_parser(
+        "reset-password",
+        help="reset a locked-out account's password directly on disk, no login required",
+    )
+    reset.add_argument("username")
+    reset.add_argument(
+        "--new-password", default=None,
+        help="omit to auto-generate and print a temporary password instead of passing one on the command line",
+    )
+
+    sub.add_parser("list-accounts", help="list accounts and their roles")
+
+    args = parser.parse_args()
+    command = args.command or "serve"
+    if command == "serve":
+        cmd_serve(args)
+    elif command == "reset-password":
+        cmd_reset_password(args)
+    elif command == "list-accounts":
+        cmd_list_accounts(args)
 
 
 if __name__ == "__main__":

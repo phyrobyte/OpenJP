@@ -200,7 +200,7 @@ class MediaRepository:
             "timeline_origin_ms": row["timeline_origin_ms"], "playback": source["probe"] if source else {},
         }
 
-    def run(self, rendition_id, threads=3):
+    def run(self, rendition_id, threads=3, max_temp_c=78, resume_temp_c=70):
         rendition = self.get(rendition_id)
         if not rendition:
             raise KeyError(rendition_id)
@@ -255,12 +255,12 @@ class MediaRepository:
                         pass
                 segments = len(list(directory.glob("segment_*.m4s")))
                 temperature = cpu_temperature_c()
-                if temperature is not None and temperature >= 78:
+                if temperature is not None and temperature >= max_temp_c:
                     process.send_signal(signal.SIGSTOP)
                     while process.poll() is None:
                         time.sleep(5)
                         temperature = cpu_temperature_c()
-                        if temperature is None or temperature < 70:
+                        if temperature is None or temperature < resume_temp_c:
                             process.send_signal(signal.SIGCONT)
                             break
                 if segments >= 6 and rendition["mode"] == "transcode" and 0 < speed < 1.1:
@@ -279,7 +279,10 @@ class MediaRepository:
                                 (fallback, f"Automatic fallback from {rendition['profile']}: measured {speed:.2f}x",
                                  int(time.time()), rendition_id),
                             )
-                        return self.run(rendition_id, threads=threads)
+                        return self.run(
+                            rendition_id, threads=threads,
+                            max_temp_c=max_temp_c, resume_temp_c=resume_temp_c,
+                        )
                 progress = min(0.999, out_seconds / max(1.0, float(summary.get("duration") or 1)))
                 status = "streaming" if segments >= 6 and playlist.is_file() else "running"
                 if key == "progress":

@@ -1,5 +1,7 @@
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,6 +28,38 @@ SERIES = {"title": "Sousou no Frieren", "quality": "1080p", "group": ""}
 
 
 class AcquisitionGuardTests(unittest.TestCase):
+    @mock.patch("animepi.build_manifest")
+    @mock.patch("animepi.fetch_jp_subs")
+    @mock.patch("animepi_web.refresh_artwork")
+    @mock.patch("animepi_web.load_state")
+    @mock.patch("animepi_subs.convert_existing_sidecars")
+    @mock.patch("animepi_subs.extract_embedded_subs")
+    def test_postprocess_honors_disabled_automation_settings(
+        self, extract, convert, load_web_state, artwork, jimaku, manifest,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            series = Path(tmp) / "Show"
+            series.mkdir()
+            load_web_state.return_value = {
+                "settings": {
+                    "automation": {
+                        "auto_extract": False,
+                        "auto_jimaku": False,
+                        "auto_artwork": False,
+                    },
+                    "allow_anilist": True,
+                },
+            }
+            animepi.run_postprocess(
+                {"library_dir": tmp, "jimaku_token": "configured"},
+                mock.Mock(), scope_dirs=[series],
+            )
+        extract.assert_not_called()
+        convert.assert_not_called()
+        jimaku.assert_not_called()
+        artwork.assert_not_called()
+        manifest.assert_called_once()
+
     def test_ordinal_season_names_are_parsed(self):
         self.assertEqual(animepi.parse_episode("Jujutsu Kaisen 2nd Season - 03.mkv"), (2, 3))
 

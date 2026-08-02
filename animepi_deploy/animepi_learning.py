@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""Context-first learning, Anki bridge, and shadow experiment primitives."""
+"""Context-first learning, episode review, and native SRS bookkeeping."""
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import ipaddress
 import json
 import math
 import os
 import re
-import random
-import secrets
 import statistics
 import time
 import uuid
 from collections import defaultdict
 from pathlib import Path
-from urllib.parse import urlparse
+
+from animepi_app import srs
 
 
 WORD_STATES = ("encountered", "noticed", "grounded", "retrievable", "maintained")
 MANUAL_STATES = ("declared_known", "ignored")
+# Stages at which a word has earned a scheduled card. Below `grounded` a word
+# is still accumulating passive exposure and is not worth testing yet.
+CARD_STATES = ("grounded", "retrievable", "maintained")
 PAIRING_TTL = 10 * 60
 MAX_DAILY_CARDS = 3
 MAX_EPISODE_ITEMS = 3
@@ -46,20 +45,25 @@ def ensure_profile(profile):
     profile.setdefault("immersion_modes", {})
     profile.setdefault("learning_events", 0)
     profile.setdefault("episode_summaries", {})
-    profile.setdefault("anki_outbox", [])
-    profile.setdefault("anki_reviews", {})
-    profile.setdefault("anki_review_order", [])
-    profile.setdefault("anki_devices", {})
-    profile.setdefault("anki_pairings", {})
-    profile.setdefault("anki_snapshots", [])
-    profile.setdefault("anki_capabilities", {})
-    profile.setdefault("experiments", {})
-    profile.setdefault("learning_flags", {
-        "interventions": False,
-        "anki_telemetry": False,
-        "anki_outbox": False,
-        "aci_shadow": False,
-    })
+    # Native FSRS scheduling state. `srs_cards` is keyed by word_key and holds
+    # the card dicts from animepi_app.srs; `review_log` is the append-only
+    # history the parameter optimizer trains on.
+    profile.setdefault("srs_cards", {})
+    profile.setdefault("review_log", [])
+    profile.setdefault("srs_params", {})
+    profile.pop("experiments", None)
+    # Anki bridge removed in favour of the native scheduler; drop its state so
+    # old profiles do not carry dead keys forward.
+    for legacy in (
+        "anki_outbox", "anki_reviews", "anki_review_order", "anki_devices",
+        "anki_pairings", "anki_snapshots", "anki_capabilities",
+    ):
+        profile.pop(legacy, None)
+    flags = profile.setdefault("learning_flags", {})
+    flags.pop("interventions", None)
+    flags.pop("aci_shadow", None)
+    flags.pop("anki_telemetry", None)
+    flags.pop("anki_outbox", None)
     for item in profile["word_stats"].values():
         old = item.get("status", "encountered")
         item["status"] = {
@@ -125,7 +129,13 @@ def append_events(cfg, profile_id, events, now=None):
     return records
 
 
-def delete_anki_event_history(cfg, profile_id):
+def delete_review_history(cfg, profile_id):
+    """Purge recorded review events from the on-disk event log.
+
+    Kept (renamed) after the Anki bridge removal: the scheduler still records
+    per-review telemetry, so the ability to erase it stays a first-class
+    operation rather than something you have to edit files to achieve.
+    """
     root = event_root(cfg) / profile_id
     removed = 0
     for path in root.glob("*.jsonl") if root.exists() else []:
@@ -136,7 +146,7 @@ def delete_anki_event_history(cfg, profile_id):
             except json.JSONDecodeError:
                 kept.append(line)
                 continue
-            if str(event.get("kind") or "").startswith("anki_"):
+            if str(event.get("kind") or "") in ("srs_review", "anki_review", "anki_queued"):
                 removed += 1
             else:
                 kept.append(line)
@@ -164,6 +174,9 @@ def _bounded_context(event):
 def merge_word_events(profile, events, now=None):
     ensure_profile(profile)
     now = int(now or time.time())
+    # Repeat hits on one word inside a single batch are one viewing session;
+    # the scheduler discounts them so 12 hits in an episode are not 12 reviews.
+    session_counts = {}
     for event in events[:500]:
         lemma = str(event.get("lemma") or "").strip()[:120]
         if not lemma:
@@ -209,7 +222,7 @@ def merge_word_events(profile, events, now=None):
                 item["status"] = "grounded"
         elif kind in ("card", "card_approved"):
             item["cards"] = int(item.get("cards", 0)) + count
-        elif kind == "anki_review":
+        elif kind == "srs_review":
             if int(event.get("rating") or 0) > 1:
                 item["maintenance_successes"] = int(item.get("maintenance_successes", 0)) + count
                 if item["status"] == "retrievable" and item["maintenance_successes"] >= 2:
@@ -219,6 +232,9 @@ def merge_word_events(profile, events, now=None):
         mode = re.sub(r"[^a-z0-9_-]", "", str(event.get("mode") or "unknown").lower())[:60] or "unknown"
         item["modes"][mode] = int(item["modes"].get(mode, 0)) + count
         title = str(event.get("title") or "").strip()[:160]
+        # A title we have not recorded for this word yet is a genuinely new
+        # context, which the scheduler rewards (see srs.passive_exposure).
+        novel_context = bool(title) and title not in item["titles"]
         if title:
             item["titles"][title] = int(item["titles"].get(title, 0)) + count
         context = _bounded_context(event)
@@ -227,7 +243,47 @@ def merge_word_events(profile, events, now=None):
             if not contexts or contexts[-1].get("sentence") != context["sentence"]:
                 contexts.append(context)
                 del contexts[:-5]
+
+        # --- feed the scheduler -----------------------------------------
+        # A word only becomes a card once it is grounded; below that it is
+        # still accumulating exposure and testing it would be premature.
+        if item["status"] in CARD_STATES:
+            _ensure_card(profile, key, created)
+        card = profile.get("srs_cards", {}).get(key)
+        if card is not None:
+            if kind in ("exposure", "possible_encounter"):
+                session_index = session_counts.get(key, 0)
+                session_counts[key] = session_index + count
+                profile["srs_cards"][key] = srs.passive_exposure(
+                    card, now=created,
+                    modality=_modality_for(event, mode),
+                    novel_context=novel_context,
+                    session_index=session_index,
+                )
+            elif kind in ("lookup", "notice"):
+                profile["srs_cards"][key] = srs.record_lookup(card, now=created)
     return profile["word_stats"]
+
+
+def _modality_for(event, mode):
+    """Which channels carried the word during this encounter.
+
+    Bimodal input (hearing it while reading the subtitle) encodes better than
+    either channel alone, so the scheduler weights them differently.
+    """
+    explicit = str(event.get("modality") or "").strip()
+    if explicit in ("audio_text", "text_only", "audio_only"):
+        return explicit
+    # Encounters logged during playback carry the audio track by definition;
+    # anything else (dictionary browsing, manual entry) is text only.
+    return "audio_text" if mode in ("watch", "study", "focus") else "text_only"
+
+
+def _ensure_card(profile, key, now):
+    cards = profile.setdefault("srs_cards", {})
+    if key not in cards:
+        cards[key] = srs.new_card(now=now)
+    return cards[key]
 
 
 def set_word_status(profile, lemma, reading="", pos="", status="declared_known", now=None):
@@ -240,16 +296,35 @@ def set_word_status(profile, lemma, reading="", pos="", status="declared_known",
 
 
 def srs_metrics(profile, now=None):
+    """Workload and calibration signals, read from the native review log.
+
+    `due`/`new`/`learning` are now counted directly off our own card state
+    rather than waiting for a client to report a snapshot, so they are always
+    current instead of as-of-last-sync.
+    """
     ensure_profile(profile)
     now = int(now or time.time())
-    recent = [r for r in profile["anki_reviews"].values() if now - int(r.get("timestamp", 0)) <= 30 * 86400]
-    week = [r for r in recent if now - int(r.get("timestamp", 0)) <= 7 * 86400]
-    today = [r for r in recent if now - int(r.get("timestamp", 0)) <= 86400]
+    log = profile.get("review_log", [])
+    recent = [r for r in log if now - int(r.get("review_time", 0)) <= 30 * 86400]
+    week = [r for r in recent if now - int(r.get("review_time", 0)) <= 7 * 86400]
+    today = [r for r in recent if now - int(r.get("review_time", 0)) <= 86400]
     passing = [r for r in recent if int(r.get("rating", 0)) > 1]
-    durations = [min(60000, max(0, int(r.get("duration_ms", 0)))) for r in recent if r.get("duration_ms") is not None]
-    mature = [r for r in recent if abs(int(r.get("previous_interval", 0))) >= 7]
-    first_learning = [r for r in recent if int(r.get("review_type", 0)) == 0 and int(r.get("previous_interval", 0)) == 0]
-    latest_snapshot = profile.get("anki_snapshots", [])[-1] if profile.get("anki_snapshots") else {}
+    durations = [
+        min(60000, max(0, int(r["duration_ms"])))
+        for r in recent if r.get("duration_ms") is not None
+    ]
+    # "Mature" = the card had already earned a week-long interval.
+    mature = [r for r in recent if float(r.get("scheduled_days", 0)) >= 7]
+    first_learning = [r for r in recent if r.get("state") == srs.NEW]
+
+    cards = profile.get("srs_cards", {})
+    due = sum(1 for c in cards.values() if srs.is_due(c, now))
+    learning = sum(
+        1 for c in cards.values() if c.get("state") in (srs.LEARNING, srs.RELEARNING)
+    )
+    # "New" here means eligible for a first review but never reviewed.
+    new = sum(1 for c in cards.values() if c.get("state") == srs.NEW)
+
     return {
         "reviews_7d": len(week),
         "reviews_30d": len(recent),
@@ -262,14 +337,22 @@ def srs_metrics(profile, now=None):
         "again_30d": len(recent) - len(passing),
         "hard_30d": sum(int(r.get("rating", 0)) == 2 for r in recent),
         "median_response_ms": int(statistics.median(durations)) if durations else None,
-        "due": int(latest_snapshot.get("due", 0)),
-        "new": int(latest_snapshot.get("new", 0)),
-        "learning": int(latest_snapshot.get("learning", 0)),
+        "due": due,
+        "new": new,
+        "learning": learning,
     }
 
 
-def adaptive_card_limit(profile):
-    metrics = srs_metrics(profile)
+def adaptive_card_limit(profile, now=None):
+    """How many *new* words may become cards today.
+
+    Throttles intake when the existing backlog or retention says you are
+    already saturated — adding cards you cannot service is how SRS decks die.
+
+    Takes `now` and forwards it: the due count it reads is time-dependent, so
+    without this the answer silently depends on the wall clock.
+    """
+    metrics = srs_metrics(profile, now=now)
     if metrics["due"] >= 100 or (metrics["retention_30d"] is not None and metrics["retention_30d"] < 0.75):
         return 0
     if metrics["due"] >= 50 or metrics["again_30d"] >= 20:
@@ -314,279 +397,159 @@ def episode_plan(profile, title="", video="", limit=MAX_EPISODE_ITEMS):
     return {"primers": candidates, "echoes": candidates[:MAX_EPISODE_ITEMS], "max_items": MAX_EPISODE_ITEMS}
 
 
-def create_pairing(profile, base_url, now=None):
-    now = int(now or time.time())
-    parsed = urlparse(str(base_url).strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("A valid AnimePi URL is required.")
-    if parsed.scheme == "http":
-        try:
-            host = ipaddress.ip_address(parsed.hostname)
-            allowed = host.is_private or host.is_loopback
-        except ValueError:
-            allowed = parsed.hostname in ("localhost",) or parsed.hostname.endswith(".local")
-        if not allowed:
-            raise ValueError("Plain HTTP pairing is restricted to private LAN addresses.")
-    profile["anki_pairings"] = {
-        key: value for key, value in profile.get("anki_pairings", {}).items()
-        if int(value.get("expires", 0)) >= now
-    }
-    code = f"{secrets.randbelow(1000000):06d}"
-    profile["anki_pairings"][hashlib.sha256(code.encode()).hexdigest()] = {
-        "created": now, "expires": now + PAIRING_TTL, "base_url": str(base_url).rstrip("/")
-    }
-    return {"code": code, "expires": now + PAIRING_TTL}
+# --- native SRS operations ------------------------------------------------
 
 
-def exchange_pairing(profile, code, device_name, now=None):
-    now = int(now or time.time())
-    digest = hashlib.sha256(str(code).encode()).hexdigest()
-    pairing = profile["anki_pairings"].pop(digest, None)
-    if not pairing or int(pairing.get("expires", 0)) < now:
-        raise PermissionError("Pairing code is invalid or expired.")
-    token = secrets.token_urlsafe(32)
-    device_id = uuid.uuid4().hex
-    profile["anki_devices"][device_id] = {
-        "id": device_id, "name": str(device_name or "Anki Desktop")[:100],
-        "token_hash": hashlib.sha256(token.encode()).hexdigest(), "created": now,
-        "last_seen": now, "revoked": False, "telemetry_scope": "japanese",
-    }
-    return {"device_id": device_id, "token": token, "base_url": pairing["base_url"]}
+MAX_REVIEW_LOG = 20000
 
 
-def authenticate_device(profile, token):
-    digest = hashlib.sha256(str(token or "").encode()).hexdigest()
-    for device in profile.get("anki_devices", {}).values():
-        if not device.get("revoked") and hmac.compare_digest(device.get("token_hash", ""), digest):
-            device["last_seen"] = int(time.time())
-            return device
-    return None
+def mine_word(profile, payload, now=None):
+    """Promote a word to a scheduled card on explicit user action.
 
-
-def queue_note(profile, payload, now=None):
+    Mining bypasses the usual `grounded` gate: asking for a word is itself
+    strong evidence you want to learn it.
+    """
     ensure_profile(profile)
     now = int(now or time.time())
-    day_start = now - (now % 86400)
-    today = [x for x in profile["anki_outbox"] if int(x.get("created", 0)) >= day_start and x.get("status") != "failed"]
-    limit = adaptive_card_limit(profile)
-    if len(today) >= limit:
-        raise ValueError(f"Today’s adaptive Anki limit is {limit}.")
-    lemma = str(payload.get("lemma") or payload.get("expression") or "").strip()[:120]
+    lemma = str(payload.get("lemma") or "").strip()[:120]
     if not lemma:
-        raise ValueError("A card expression is required.")
-    idempotency_key = str(payload.get("idempotency_key") or "").strip()[:200]
-    if not idempotency_key:
-        idempotency_key = hashlib.sha256(
-            f"{lemma}\0{payload.get('video', '')}\0{payload.get('cue_start', '')}\0{payload.get('sentence', '')}".encode()
-        ).hexdigest()
-    existing = next((item for item in profile["anki_outbox"]
-                     if item.get("idempotency_key") == idempotency_key and item.get("status") not in ("failed",)), None)
-    if existing:
-        return existing
-    item_id = uuid.uuid4().hex
-    media = []
-    for raw in list(payload.get("media") or [])[:2]:
-        filename = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(raw.get("filename") or ""))[:180]
-        path = str(raw.get("path") or "")[:300]
-        if filename and path.startswith(".animepi_learning_media/"):
-            media.append({"filename": filename, "path": path, "mime": str(raw.get("mime") or "")[:80]})
-    raw_fields = {str(k)[:100]: str(v)[:10000] for k, v in (payload.get("fields") or {}).items() if k and v}
-    model = str(payload.get("model") or "AnimePi Immersion")[:200]
-    if model == "AnimePi Immersion":
-        raw_fields = {
-            "Sentence": raw_fields.get("Sentence") or raw_fields.get("Front") or str(payload.get("sentence") or lemma),
-            "Expression": raw_fields.get("Expression") or lemma,
-            "Reading": raw_fields.get("Reading") or str(payload.get("reading") or ""),
-            "Meaning": raw_fields.get("Meaning") or raw_fields.get("Back") or "",
-            "Audio": raw_fields.get("Audio") or "",
-            "Image": raw_fields.get("Image") or "",
-            "Source": raw_fields.get("Source") or str(payload.get("title") or ""),
-            "Episode": raw_fields.get("Episode") or str(payload.get("episode") or ""),
-            "Timestamp": raw_fields.get("Timestamp") or str(payload.get("cue_start") or ""),
-            "AnimePiID": item_id,
-        }
-    item = {
-        "id": item_id, "status": "pending", "created": now, "attempts": 0,
-        "idempotency_key": idempotency_key,
-        "note": {
-            "deck": str(payload.get("deck") or "AnimePi Immersion")[:200],
-            "model": model,
-            "fields": raw_fields,
-            "tags": ["animepi", "mining", f"animepi::id::{item_id}"],
-            "media": media,
-        },
-        "word": {"lemma": lemma, "reading": str(payload.get("reading") or "")[:120], "pos": str(payload.get("pos") or "")[:80]},
-        "source": {"video": str(payload.get("video") or "")[:500], "title": str(payload.get("title") or "")[:160]},
-    }
-    profile["anki_outbox"].append(item)
-    merge_word_events(profile, [{**item["word"], **item["source"], "kind": "card_approved", "created": now}], now)
-    return item
+        raise ValueError("A word is required.")
+    reading = str(payload.get("reading") or "").strip()[:120]
+    pos = str(payload.get("pos") or "").strip()[:80]
+    key = word_key(lemma, reading, pos)
+
+    merge_word_events(profile, [{
+        "lemma": lemma, "reading": reading, "pos": pos, "kind": "card_approved",
+        "title": payload.get("title", ""), "video": payload.get("video", ""),
+        "sentence": payload.get("sentence", ""),
+        "cue_start": payload.get("cue_start", 0), "cue_end": payload.get("cue_end", 0),
+        "created": now,
+    }], now=now)
+
+    item = profile["word_stats"][key]
+    if item["status"] not in MANUAL_STATES and item["status"] not in CARD_STATES:
+        item["status"] = "grounded"
+    card = _ensure_card(profile, key, now)
+    card["distinct_contexts"] = max(int(card.get("distinct_contexts") or 0), len(item.get("titles") or {}))
+    glossary = str(payload.get("glossary") or "")[:1000]
+    if glossary:
+        item["glossary"] = glossary
+    pitch = str(payload.get("pitch") or "")[:120]
+    if pitch:
+        item["pitch"] = pitch
+    return {"key": key, "card": card, "word": item}
 
 
-def pending_notes(profile, limit=3, device_id=None, now=None):
-    limit = max(1, min(10, int(limit)))
-    now = int(now or time.time())
-    notes = []
-    for item in profile.get("anki_outbox", []):
-        if item.get("status") == "leased" and int(item.get("lease_expires", 0)) <= now:
-            item.update({"status": "retry", "leased_to": "", "lease_expires": 0})
-        if item.get("status") not in ("pending", "retry"):
-            continue
-        if device_id:
-            item.update({"status": "leased", "leased_to": device_id, "lease_expires": now + 300})
-        notes.append(item)
-        if len(notes) >= limit:
-            break
-    return notes
+def due_queue(profile, now=None, upcoming_words=None, limit=20):
+    """Cards to review now, most-forgotten first.
 
-
-def record_export_result(profile, item_id, result):
-    item = next((x for x in profile.get("anki_outbox", []) if x.get("id") == item_id), None)
-    if not item:
-        raise KeyError("Unknown outbox item.")
-    item["attempts"] = int(item.get("attempts", 0)) + 1
-    if result.get("ok"):
-        item.update({"status": "created", "anki_note_id": int(result.get("note_id") or 0),
-                     "anki_card_ids": [int(x) for x in result.get("card_ids", [])[:20]], "completed": int(time.time())})
-    else:
-        error = str(result.get("error") or "Unknown Anki error")[:500]
-        permanent = any(marker in error.casefold() for marker in (
-            "note type not found", "configured animepi fields", "field mapping", "payload failed validation"
-        ))
-        item.update({"status": "blocked" if permanent else ("retry" if item["attempts"] < 5 else "failed"),
-                     "error": error, "lease_expires": 0, "leased_to": ""})
-    return item
-
-
-def record_capabilities(profile, device_id, payload, now=None):
+    Two things are deliberately withheld: words met so recently that testing
+    them would be massed practice, and words the next episode will cover
+    anyway. The second is the whole point of owning the scheduler — immersion
+    does the work, and reviews are spent on what immersion will miss.
+    """
     ensure_profile(profile)
     now = int(now or time.time())
-    models = payload.get("models") if isinstance(payload.get("models"), list) else []
-    decks = payload.get("decks") if isinstance(payload.get("decks"), list) else []
-    managed = next((model for model in models if model.get("name") == "AnimePi Immersion"), None)
-    required = {"Sentence", "Expression", "Meaning", "AnimePiID"}
-    schema_valid = bool(managed and required.issubset(set(managed.get("fields") or [])))
-    value = {
-        "protocol_version": max(1, int(payload.get("protocol_version") or 1)),
-        "addon_version": str(payload.get("addon_version") or "")[:40],
-        "anki_version": str(payload.get("anki_version") or "")[:40],
-        "models": models[:200], "decks": decks[:500],
-        "searches": (payload.get("searches") or [])[:50],
-        "managed_schema_valid": schema_valid, "updated": now,
-    }
-    profile["anki_capabilities"][device_id] = value
-    return value
-
-
-def anki_target_status(profile, model="AnimePi Immersion", deck="AnimePi Immersion", fields=None):
-    ensure_profile(profile)
-    active = [
-        (device_id, value) for device_id, value in profile.get("anki_capabilities", {}).items()
-        if device_id in profile.get("anki_devices", {}) and not profile["anki_devices"][device_id].get("revoked")
-    ]
-    if not active:
-        return {"valid": False, "error": "Pair and sync the AnimePi desktop add-on before creating cards."}
-    active.sort(key=lambda item: int(item[1].get("updated", 0)), reverse=True)
-    device_id, capability = active[0]
-    target = next((item for item in capability.get("models", []) if item.get("name") == model), None)
-    if not target:
-        return {"valid": False, "error": f"Anki note type is unavailable: {model}", "device_id": device_id}
-    available = set(target.get("fields") or [])
-    requested = set((fields or {}).keys())
-    if not requested.intersection(available):
-        return {"valid": False, "error": "No queued fields map to the selected Anki note type.", "device_id": device_id}
-    deck_names = {item.get("name") for item in capability.get("decks", [])}
-    if deck not in deck_names:
-        return {"valid": False, "error": f"Anki deck is unavailable: {deck}", "device_id": device_id}
-    return {"valid": True, "device_id": device_id, "model": model, "deck": deck}
-
-
-def ingest_reviews(profile, reviews):
-    ensure_profile(profile)
-    accepted = duplicates = 0
-    accepted_reviews = []
-    for raw in reviews[:MAX_REVIEW_BATCH]:
-        try:
-            revlog_id = int(raw["revlog_id"])
-            card_id = int(raw["card_id"])
-            rating = int(raw["rating"])
-            if rating not in (0, 1, 2, 3, 4):
-                raise ValueError
-        except (KeyError, TypeError, ValueError):
+    upcoming = set(upcoming_words or ())
+    ranked, deferred, suppressed, fresh = [], [], [], []
+    for key, card in profile.get("srs_cards", {}).items():
+        item = profile.get("word_stats", {}).get(key) or {}
+        if item.get("status") in MANUAL_STATES:
             continue
-        key = f"{card_id}:{revlog_id}"
-        if key in profile["anki_reviews"]:
-            duplicates += 1
+        # A never-reviewed card is never "due" in the FSRS sense — it has no
+        # interval yet. It still has to be introduced, or a mined word would
+        # sit in the deck forever and never be shown.
+        if card.get("state") == srs.NEW:
+            fresh.append(key)
             continue
-        review = {
-            "revlog_id": revlog_id, "card_id": card_id,
-            "timestamp": max(0, int(raw.get("timestamp") or revlog_id // 1000)),
-            "rating": rating, "review_type": max(0, min(5, int(raw.get("review_type") or 0))),
-            "interval": int(raw.get("interval") or 0), "previous_interval": int(raw.get("previous_interval") or 0),
-            "duration_ms": max(0, min(60000, int(raw.get("duration_ms") or 0))),
-            "animepi_id": re.sub(r"[^a-zA-Z0-9_-]", "", str(raw.get("animepi_id") or ""))[:64],
-            "scope": "animepi" if raw.get("animepi_id") else "japanese",
-        }
-        profile["anki_reviews"][key] = review
-        profile["anki_review_order"].append(key)
-        accepted_reviews.append(review)
-        accepted += 1
-        if review["animepi_id"]:
-            outbox = next((x for x in profile["anki_outbox"] if x.get("id") == review["animepi_id"]), None)
-            if outbox:
-                merge_word_events(profile, [{**outbox["word"], "kind": "anki_review", "rating": rating}])
-    # Bound the fast summary while the monthly event log remains the long-term record.
-    overflow = len(profile["anki_review_order"]) - 50000
-    for key in profile["anki_review_order"][:max(0, overflow)]:
-        profile["anki_reviews"].pop(key, None)
-    if overflow > 0:
-        del profile["anki_review_order"][:overflow]
-    return {
-        "accepted": accepted,
-        "duplicates": duplicates,
-        "accepted_reviews": accepted_reviews,
-        "metrics": srs_metrics(profile),
-    }
+        if not srs.is_due(card, now):
+            continue
+        if srs.suppressed_as_massed(card, now):
+            suppressed.append(key)
+            continue
+        if key in upcoming:
+            deferred.append(key)
+            continue
+        ranked.append((srs.current_retrievability(card, now), key))
+    ranked.sort()
 
-
-def record_snapshot(profile, snapshot):
-    clean = {
-        "created": int(snapshot.get("created") or time.time()),
-        "due": max(0, min(100000, int(snapshot.get("due") or 0))),
-        "new": max(0, min(100000, int(snapshot.get("new") or 0))),
-        "learning": max(0, min(100000, int(snapshot.get("learning") or 0))),
-        "scope": str(snapshot.get("scope") or "japanese")[:30],
-    }
-    profile.setdefault("anki_snapshots", []).append(clean)
-    del profile["anki_snapshots"][:-365]
-    return clean
-
-
-def deterministic_assignment(profile_id, episode, word, experiment="primer_exposure_v1"):
-    digest = hashlib.sha256(f"{experiment}|{profile_id}|{episode}|{word}".encode()).digest()
-    return "primer" if digest[0] < 128 else "control"
-
-
-def causal_gate(treatment_successes, treatment_total, control_successes, control_total):
-    if min(treatment_total, control_total) < 20:
-        return {"supported": False, "reason": "insufficient_outcomes"}
-    tp = treatment_successes / treatment_total
-    cp = control_successes / control_total
-    effect = tp - cp
-    rng = random.Random(
-        (treatment_successes << 24) ^ (treatment_total << 16) ^
-        (control_successes << 8) ^ control_total
+    # Introduce new cards only up to today's adaptive allowance, and only
+    # after existing reviews — clearing the backlog matters more than adding
+    # to it.
+    introduced_today = sum(
+        1 for row in profile.get("review_log", [])
+        if row.get("state") == srs.NEW and now - int(row.get("review_time", 0)) < 86400
     )
-    draws = 20000
-    treatment_wins = sum(
-        rng.betavariate(treatment_successes + 1, treatment_total - treatment_successes + 1) >
-        rng.betavariate(control_successes + 1, control_total - control_successes + 1)
-        for _ in range(draws)
-    )
-    directional = treatment_wins / draws
-    confidence = directional if effect >= 0 else 1 - directional
+    allowance = max(0, adaptive_card_limit(profile, now=now) - introduced_today)
+    new_keys = [k for k in fresh if k not in upcoming][:allowance]
+
+    rows = [_review_row(profile, key, now) for _, key in ranked[:limit]]
+    rows += [_review_row(profile, key, now) for key in new_keys[: max(0, limit - len(rows))]]
     return {
-        "supported": abs(effect) >= 0.10 and confidence >= 0.95,
-        "effect": round(effect, 4), "confidence": round(confidence, 4),
-        "reason": "supported" if abs(effect) >= 0.10 and confidence >= 0.95 else "below_gate",
+        "due": rows,
+        "deferred_to_immersion": [_review_row(profile, key, now) for key in deferred],
+        "suppressed_recent": len(suppressed),
+        "total_due": len(ranked),
+        "new_available": len(new_keys),
     }
+
+
+def _review_row(profile, key, now):
+    item = profile.get("word_stats", {}).get(key) or {}
+    card = profile.get("srs_cards", {}).get(key) or {}
+    contexts = item.get("contexts") or []
+    return {
+        "key": key,
+        "lemma": item.get("lemma", ""),
+        "reading": item.get("reading", ""),
+        "pos": item.get("pos", ""),
+        "glossary": item.get("glossary", ""),
+        "pitch": item.get("pitch", ""),
+        "status": item.get("status", "encountered"),
+        "context": contexts[-1] if contexts else None,
+        "distinct_contexts": int(card.get("distinct_contexts") or 0),
+        "passive_since_review": int(card.get("passive_since_review") or 0),
+        "retrievability": round(srs.current_retrievability(card, now), 4),
+        "due": int(card.get("due") or 0),
+        "reps": int(card.get("reps") or 0),
+        "lapses": int(card.get("lapses") or 0),
+    }
+
+
+def submit_review(profile, key, rating, now=None, duration_ms=None):
+    """Record a review outcome and reschedule the card."""
+    ensure_profile(profile)
+    now = int(now or time.time())
+    card = profile.get("srs_cards", {}).get(key)
+    if card is None:
+        raise KeyError(key)
+    params = profile.get("srs_params", {}).get("weights") or srs.DEFAULT_PARAMS
+    immersion = profile.get("srs_params", {}).get("immersion") or None
+    updated, log = srs.review(
+        card, int(rating), now=now, params=tuple(params),
+        immersion=immersion, duration_ms=duration_ms,
+    )
+    profile["srs_cards"][key] = updated
+    log["word_key"] = key
+    review_log = profile.setdefault("review_log", [])
+    review_log.append(log)
+    del review_log[:-MAX_REVIEW_LOG]
+
+    item = profile.get("word_stats", {}).get(key)
+    if item:
+        merge_word_events(profile, [{
+            "lemma": item.get("lemma", ""), "reading": item.get("reading", ""),
+            "pos": item.get("pos", ""), "kind": "srs_review", "rating": int(rating),
+            "created": now,
+        }], now=now)
+    return {"card": updated, "log": log}
+
+
+def acquisition_funnel(profile):
+    """Counts across the five-stage ladder, for the learning page."""
+    ensure_profile(profile)
+    funnel = {state: 0 for state in WORD_STATES}
+    for item in profile.get("word_stats", {}).values():
+        if item.get("status") in funnel:
+            funnel[item["status"]] += 1
+    return funnel

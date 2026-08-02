@@ -32,15 +32,16 @@ sudo systemctl stop animepi-web animepi-worker animepi-subtitle-sync animepi-con
 ln -sfn "$RELEASE" "$ROOT/current.new"
 mv -Tf "$ROOT/current.new" "$ROOT/current"
 
-for unit in animepi.service animepi-web.service animepi-worker.service animepi-convert.service animepi-subtitle-sync.service animepi-aci.service animepi-aci.timer; do
+for unit in animepi.service animepi-web.service animepi-worker.service animepi-convert.service animepi-subtitle-sync.service; do
   sudo install -m 0644 "$RELEASE/$unit" "/etc/systemd/system/$unit"
 done
 sudo systemctl disable --now animepi-postprocess.timer 2>/dev/null || true
 sudo rm -f /etc/systemd/system/animepi-postprocess.timer /etc/systemd/system/animepi-postprocess.service
+sudo systemctl disable --now animepi-aci.timer animepi-aci.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/animepi-aci.timer /etc/systemd/system/animepi-aci.service
 sudo systemctl daemon-reload
-sudo systemctl enable animepi animepi-web animepi-worker animepi-convert animepi-subtitle-sync animepi-aci.timer
+sudo systemctl enable animepi animepi-web animepi-worker animepi-convert animepi-subtitle-sync
 sudo systemctl restart animepi animepi-worker animepi-convert animepi-subtitle-sync animepi-web
-sudo systemctl start animepi-aci.timer
 
 "$ROOT/venv/bin/python" "$RELEASE/animepi_admin.py" --config "$ROOT/animepi.config.json" health
 echo "release=$RELEASE backup=$BACKUP"

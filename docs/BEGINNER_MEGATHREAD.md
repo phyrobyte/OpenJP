@@ -520,7 +520,6 @@ These variables disappear when the terminal closes. That is normal.
 | `animepi-worker.service` | Persistent administrative command jobs. |
 | `animepi-convert.service` | Browser rendition and media cache jobs. |
 | `animepi-subtitle-sync.service` | VAD, Whisper, translation, and subtitle alignment jobs. |
-| `animepi-aci.timer` | Optional daily low-priority shadow learning analysis. |
 
 ## Safe Status Commands
 
@@ -673,8 +672,8 @@ $PY "$AP/animepi_admin.py" --config "$CFG" benchmark-media \
   "/mnt/hdd/anime/Series/Series - S01E01.mkv" --seconds 60
 ```
 
-Do not use hidden destructive media options. Request managed renditions through
-the player or worker so originals remain unchanged.
+Request managed renditions through the player or worker. AnimePi does not
+perform in-place media conversion, so originals remain unchanged.
 
 ## Database Commands
 

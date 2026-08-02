@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AnimePi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20260718-sidecar-1">
+  <link rel="stylesheet" href="/static/styles.css?v=20260802-srs-1">
 </head>
 <body class="auth-pending">
   <div class="auth-gate" id="authGate" hidden>
@@ -156,7 +156,7 @@
                 <button class="toggle icon-text-btn" id="previousCueBtn" title="Previous cue" aria-label="Previous cue">Previous</button>
                 <button class="toggle icon-text-btn" id="repeatBtn" title="Replay cue" aria-label="Replay cue">Replay</button>
                 <button class="toggle icon-text-btn" id="nextCueBtn" title="Next cue" aria-label="Next cue">Next</button>
-                <button class="toggle icon-text-btn primary" id="ankiCueBtn">Create Anki</button>
+                <button class="toggle icon-text-btn primary" id="mineCueBtn">Add to SRS</button>
               </div>
               <div class="player-tool-tail">
                 <button class="toggle sync-status-btn" id="subtitleStatusBtn" type="button"><span class="sync-dot"></span><span id="subtitleStatusLabel">Subtitle timing</span></button>
@@ -304,21 +304,56 @@
 
       <section id="learningView" class="view">
         <div class="learning-dashboard useful-learning">
-          <header class="learning-header"><div><h1>Learning</h1><p>Your next useful actions and recent evidence.</p></div><button class="text-btn" id="markSessionBtn">Log 25 min</button></header>
+          <header class="learning-header"><div><h1>Learning</h1><p>What to review now, and where your words are.</p></div><button class="text-btn" id="markSessionBtn">Log 25 min</button></header>
+
+          <section class="panel page-panel review-band">
+            <div class="review-cta">
+              <div class="review-cta-figure">
+                <span class="fineprint">Ready to review</span>
+                <strong id="reviewDueCount">--</strong>
+                <span class="fineprint" id="reviewDeferredNote"></span>
+              </div>
+              <button class="text-btn primary" id="startReviewBtn" disabled>Start review</button>
+            </div>
+          </section>
+
+          <section class="panel page-panel">
+            <div class="panel-title"><h2>Acquisition</h2><span class="fineprint" id="funnelNote">Cards start at grounded.</span></div>
+            <div id="acquisitionFunnel" class="acquisition-funnel"><div class="empty">Loading progress...</div></div>
+          </section>
+
+          <section class="panel page-panel">
+            <div class="panel-title"><h2>Next up</h2><span class="fineprint" id="upcomingNote">Pick an episode to see what it covers.</span></div>
+            <div id="upcomingCoverage" class="upcoming-coverage"><div class="empty">No episode selected.</div></div>
+          </section>
+
+          <section class="panel page-panel">
+            <div class="panel-title"><h2>Vocabulary</h2><div class="learning-tools"><input class="filter" id="vocabSearch" placeholder="Search words"><input class="filter" id="knownWordInput" placeholder="Mark a word known"><button class="text-btn" id="addWordBtn">Add</button></div></div>
+            <div id="recentVocabulary" class="recent-vocabulary"><div class="empty">Loading vocabulary...</div></div>
+          </section>
+
           <section class="panel page-panel today-band">
             <div class="panel-title"><h2>Today</h2><span class="fineprint" id="todayLearningNote">Loading active time...</span></div>
             <div id="learningToday" class="today-learning"><div class="empty">Loading today's immersion...</div></div>
           </section>
-          <section class="panel page-panel">
-            <div class="panel-title"><h2>Recent Vocabulary</h2><div class="learning-tools"><input class="filter" id="knownWordInput" placeholder="Mark a word known"><button class="text-btn" id="addWordBtn">Add</button></div></div>
-            <div id="recentVocabulary" class="recent-vocabulary"><div class="empty">Loading recent vocabulary...</div></div>
-          </section>
+
           <div class="learning-dashboard-grid">
-            <section class="panel page-panel"><div class="panel-title"><h2>This Week</h2><span class="fineprint" id="immersionTotal">Loading...</span></div><div id="learningWeek"><div class="empty">Loading weekly immersion...</div></div><div id="episodeProgressList" class="stack-list"></div></section>
-            <section class="panel page-panel"><div class="panel-title"><h2>Anki</h2><span class="fineprint" id="outboxStatus">Loading...</span></div><div id="learningAnki" class="anki-action-state"><div class="empty">Loading Anki status...</div></div><div id="cardLog" class="stack-list"></div></section>
+            <section class="panel page-panel"><div class="panel-title"><h2>History</h2><span class="fineprint" id="immersionTotal">Loading...</span></div><div id="learningWeek"><div class="empty">Loading weekly immersion...</div></div><div id="episodeProgressList" class="stack-list"></div></section>
           </div>
         </div>
       </section>
+
+      <dialog id="reviewDialog" class="learning-dialog review-dialog">
+          <div class="learning-dialog-head"><div><h2>Review</h2><p class="fineprint" id="reviewProgress"></p></div><button class="dict-close" id="closeReviewBtn" aria-label="Close">Close</button></div>
+          <div id="reviewBody" class="review-body"></div>
+          <div class="review-grades" id="reviewGrades" hidden>
+            <button class="text-btn" data-rating="1">Again</button>
+            <button class="text-btn" data-rating="2">Hard</button>
+            <button class="text-btn primary" data-rating="3">Good</button>
+            <button class="text-btn" data-rating="4">Easy</button>
+          </div>
+        <button class="text-btn primary review-reveal" id="revealAnswerBtn">Show answer</button>
+      </dialog>
 
       <section id="onboardingView" class="view">
         <div class="onboarding-shell">
@@ -329,8 +364,7 @@
               <button data-onboarding-step="playback" aria-label="Playback"><span>2</span><strong>Playback</strong></button>
               <button data-onboarding-step="subtitles" aria-label="Subtitles"><span>3</span><strong>Subtitles</strong></button>
               <button data-onboarding-step="dictionary" aria-label="Dictionary"><span>4</span><strong>Dictionary</strong></button>
-              <button data-onboarding-step="anki" aria-label="Anki"><span>5</span><strong>Anki</strong></button>
-              <button data-onboarding-step="ready" aria-label="Ready"><span>6</span><strong>Ready</strong></button>
+              <button data-onboarding-step="ready" aria-label="Ready"><span>5</span><strong>Ready</strong></button>
             </nav>
             <button class="text-btn onboarding-exit" id="exitOnboardingBtn" type="button">Exit setup</button>
           </aside>
@@ -375,12 +409,6 @@
                 <div class="onboarding-result" id="onboardingDictionaryResult"></div>
               </section>
 
-              <section class="onboarding-page" data-onboarding-page="anki" hidden>
-                <p class="onboarding-lead">Anki is optional. Pair the desktop add-on when you want mined cards exported.</p>
-                <div class="onboarding-check" id="onboardingAnkiStatus"><strong>Checking bridge</strong><span></span></div>
-                <div class="button-row"><button class="text-btn primary" id="pairOnboardingAnkiBtn" type="button">Create pairing code</button><button class="text-btn" id="refreshOnboardingAnkiBtn" type="button">Check again</button></div>
-                <div id="onboardingPairingCode"></div>
-              </section>
 
               <section class="onboarding-page" data-onboarding-page="ready" hidden>
                 <p class="onboarding-lead">AnimePi is ready with the settings below.</p>
@@ -403,7 +431,6 @@
             <button class="settings-tab" data-settings-tab="subtitles">Subtitles</button>
             <button class="settings-tab" data-settings-tab="automation">Automation</button>
             <button class="settings-tab" data-settings-tab="japanese">Japanese</button>
-            <button class="settings-tab" data-settings-tab="anki">Anki</button>
             <button class="settings-tab" data-settings-tab="apis">APIs</button>
             <button class="settings-tab" data-settings-tab="player">Player</button>
             <button class="settings-tab" data-settings-tab="library">Library</button>
@@ -418,7 +445,7 @@
                 <div><h2 class="subhead">Profile picture</h2><p class="fineprint">Shown to people in your watch rooms.</p><div class="button-row"><label class="text-btn avatar-file-button">Choose image<input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label><button class="text-btn primary" id="uploadAvatarBtn" type="button">Upload</button><button class="text-btn" id="removeAvatarBtn" type="button">Remove</button></div></div>
               </div>
               <section class="account-onboarding">
-                <div><h2 class="subhead">AnimePi setup</h2><p class="fineprint" id="accountOnboardingStatus">Configure playback, subtitles, dictionary, and Anki.</p></div>
+                <div><h2 class="subhead">AnimePi setup</h2><p class="fineprint" id="accountOnboardingStatus">Configure playback, subtitles, and dictionary.</p></div>
                 <button class="text-btn primary" id="startOnboardingBtn" type="button">Start onboarding</button>
               </section>
               <div id="accountAdminControls">
@@ -493,42 +520,6 @@
               </label>
               <button class="text-btn primary" id="saveJapaneseSettingsBtn">Save Japanese settings</button>
             </section>
-            <section class="settings-page" id="settings-anki">
-              <h1>Anki</h1>
-              <div class="bridge-status" id="ankiBridgeStatus"></div>
-              <div class="button-row">
-                <button class="text-btn primary" id="createPairingBtn" type="button">Create pairing code</button>
-                <button class="text-btn" id="refreshBridgeBtn" type="button">Refresh status</button>
-                <button class="text-btn danger" id="deleteTelemetryBtn" type="button">Delete review telemetry</button>
-              </div>
-              <div class="form-grid">
-                <label class="checkline" hidden><input id="settingLearningInterventions" type="checkbox"> Enable primers and scene echoes</label>
-                <label class="checkline"><input id="settingAnkiOutbox" type="checkbox"> Enable desktop bridge card queue</label>
-                <label class="checkline"><input id="settingAnkiTelemetry" type="checkbox"> Accept review telemetry</label>
-                <label class="checkline" hidden><input id="settingAciShadow" type="checkbox"> Enable shadow causal assignments</label>
-              </div>
-              <div class="form-grid">
-                <label>Deck<select id="settingAnkiDeck"><option>AnimePi Immersion</option></select></label>
-                <label>Model / note type<select id="settingAnkiModel"><option>AnimePi Immersion</option></select></label>
-                <label class="checkline"><input id="settingAutoCards" type="checkbox"> Auto-create card when marking cue</label>
-              </div>
-              <h2 class="subhead">Field mapping (one-click mining)</h2>
-              <p class="fineprint">Enter your note type's field names. Leave blank to skip. If none are set, the Front/Back fallback is used.</p>
-              <div class="form-grid">
-                <label>Expression → field<select id="settingAnkiExpr"><option value="">Skip</option></select></label>
-                <label>Reading → field<select id="settingAnkiReading"><option value="">Skip</option></select></label>
-                <label>Glossary → field<select id="settingAnkiGlossary"><option value="">Skip</option></select></label>
-                <label>Sentence → field<select id="settingAnkiSentence"><option value="">Skip</option></select></label>
-                <label>Pitch → field<select id="settingAnkiPitch"><option value="">Skip</option></select></label>
-                <label>Audio → field<select id="settingAnkiAudio"><option value="">Skip</option></select></label>
-                <label>Screenshot → field<select id="settingAnkiScreenshot"><option value="">Skip</option></select></label>
-                <label>Source → field<select id="settingAnkiSource"><option value="">Skip</option></select></label>
-                <label>Learning evidence → field<select id="settingAnkiEvidence"><option value="">Skip</option></select></label>
-                <label>Front (fallback)<select id="settingAnkiFront"><option value="">Skip</option></select></label>
-                <label>Back (fallback)<select id="settingAnkiBack"><option value="">Skip</option></select></label>
-              </div>
-              <button class="text-btn primary" id="saveAnkiSettingsBtn">Save Anki settings</button>
-            </section>
             <section class="settings-page" id="settings-apis">
               <h1>APIs</h1>
               <div class="form-grid">
@@ -545,7 +536,6 @@
               <div class="form-grid">
                 <label class="checkline"><input id="settingAutoNext" type="checkbox"> Auto next episode</label>
                 <label class="checkline"><input id="settingRememberProgress" type="checkbox"> Remember progress for this account</label>
-                <label class="checkline"><input id="settingPreferExternal" type="checkbox"> Prefer external player link for MKV</label>
                 <label>Daily immersion goal minutes<input id="settingDailyGoal" type="number" min="1" step="5"></label>
               </div>
               <button class="text-btn primary" id="savePlayerSettingsBtn">Save player settings</button>
@@ -565,9 +555,7 @@
             <section class="settings-page" id="settings-storage">
               <div class="section-heading"><div><h1>Storage</h1><p class="fineprint">Preview reclaimable space before removing generated copies or moving cold series.</p></div><button class="text-btn" id="previewStorageBtn">Preview</button></div>
               <div class="form-grid">
-                <div class="fineprint">AnimePi keeps one verified browser-universal video per episode. Sources are replaced only after subtitle preservation and decode checks pass.</div>
-                <label>Playback resolution<select id="mediaMaxHeight"><option value="720">720p compact</option><option value="1080">1080p larger</option></select></label>
-                <label>Compression quality<input id="mediaCrf" type="number" min="20" max="30" step="1"></label>
+                <div class="fineprint">AnimePi keeps original media and stores generated browser renditions in a rebuildable cache.</div>
                 <label>Archive destination<input id="storageArchiveDir" placeholder="/mnt/archive/anime or /mnt/nas/anime"></label>
                 <label>Cold after days<input id="storageColdDays" type="number" min="0" step="1"></label>
                 <label>Episode complete at %<input id="storageCompletePercent" type="number" min="50" max="100" step="1"></label>
@@ -588,7 +576,7 @@
     </main>
 
     <dialog id="onboardingPromptDialog" class="learning-dialog onboarding-prompt">
-      <div class="learning-dialog-head"><div><h2>Set up AnimePi</h2><p class="fineprint">Choose your learning, playback, subtitle, dictionary, and optional Anki defaults.</p></div></div>
+      <div class="learning-dialog-head"><div><h2>Set up AnimePi</h2><p class="fineprint">Choose your learning, playback, subtitle, and dictionary defaults.</p></div></div>
       <div class="button-row"><button class="text-btn primary" id="beginOnboardingBtn" type="button">Start setup</button><button class="text-btn" id="laterOnboardingBtn" type="button">Later</button></div>
     </dialog>
 
@@ -602,7 +590,7 @@
     </dialog>
 
     <dialog id="echoDialog" class="learning-dialog">
-      <div class="learning-dialog-head"><h2>Scene echo</h2><button class="dict-close" id="closeEchoBtn" aria-label="Close">Close</button></div>
+      <div class="learning-dialog-head"><h2>Quick recall</h2><button class="dict-close" id="closeEchoBtn" aria-label="Close">Close</button></div>
       <div id="echoItem" class="learning-cards"></div>
       <div class="echo-actions">
         <button class="text-btn" data-echo="knew">Knew it</button>
@@ -667,6 +655,6 @@
   <div class="dict-popup" id="dictPopup" hidden></div>
   <style id="dictCustomCss"></style>
   <script src="/static/vendor/hls.min.js?v=1.6.16"></script>
-  <script type="module" src="/static/app.js?v=20260718-sidecar-1"></script>
+  <script type="module" src="/static/app.js?v=20260802-srs-1"></script>
 </body>
 </html>

@@ -1,8 +1,5 @@
 requests==2.32.4
 pysubs2==1.8.0
-fastapi==0.116.1
-uvicorn==0.35.0
-pydantic==2.11.7
 jaconv==0.5.0
 SudachiPy==0.6.11
 SudachiDict-core==20260428

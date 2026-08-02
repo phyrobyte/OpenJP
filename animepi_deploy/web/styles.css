@@ -1548,3 +1548,7 @@ body.theater-open { overflow: hidden; }
   .acquisition-funnel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .vocabulary-row { grid-template-columns: 1fr auto; }
 }
+
+
+/* Accept/revert control on a review-state subtitle alignment. */
+.subtitle-track-row .sync-accept { justify-self: start; margin-top: 6px; font-size: .82rem; padding: 4px 10px; }

@@ -218,6 +218,11 @@ class Database:
                     "mismatch_reason": "TEXT",
                     "analysis_id": "TEXT",
                     "revision": "INTEGER NOT NULL DEFAULT 0",
+                    # Set when the viewer accepts an alignment the engine was
+                    # not confident enough to apply on its own. Without this a
+                    # usable-but-imperfect sync is computed and then ignored
+                    # forever, with no way to opt into it.
+                    "accepted_at": "INTEGER",
                 },
                 "subtitle_adjustments": {
                     "history": "TEXT NOT NULL DEFAULT '[]'",

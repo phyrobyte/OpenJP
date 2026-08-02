@@ -614,6 +614,27 @@ class SubtitleRepository:
             row = conn.execute("SELECT * FROM subtitle_sync WHERE id=?", (sync_id,)).fetchone()
         return dict(row)
 
+    def accept(self, sync_id, accepted=True):
+        """Opt into (or back out of) an alignment the engine left in review.
+
+        The engine only auto-applies when it is very confident. A sync that
+        misses that bar is often still a large improvement on raw timing, so
+        the viewer needs a way to say "use it" rather than being stuck with
+        subtitles the system already knows how to align better.
+        """
+        now = int(time.time()) if accepted else None
+        with self.database.transaction(immediate=True) as conn:
+            row = conn.execute("SELECT * FROM subtitle_sync WHERE id=?", (sync_id,)).fetchone()
+            if not row:
+                raise KeyError("Subtitle synchronization record was not found")
+            if accepted and row["status"] not in ("review", "ready"):
+                raise ValueError(f"Cannot accept a sync in '{row['status']}' state.")
+            conn.execute(
+                "UPDATE subtitle_sync SET accepted_at=?,updated_at=? WHERE id=?",
+                (now, int(time.time()), sync_id),
+            )
+        return self.sync(sync_id)
+
     def result(self, source_id, track_id):
         with self.database.connect() as conn:
             row = conn.execute(
@@ -630,7 +651,8 @@ class SubtitleRepository:
             rows = conn.execute(
                 """SELECT t.*,s.id AS sync_id,s.status AS sync_status,s.stage,s.progress,s.eta_seconds,
                           s.confidence,s.anchors,s.coverage,s.median_residual_ms,s.p95_residual_ms,
-                          s.mismatch_reason,s.error,s.revision,s.updated_at AS sync_updated_at
+                          s.mismatch_reason,s.error,s.revision,s.accepted_at,
+                          s.updated_at AS sync_updated_at
                    FROM subtitle_tracks t LEFT JOIN subtitle_sync s ON s.id=(
                        SELECT x.id FROM subtitle_sync x WHERE x.track_id=t.id
                        ORDER BY x.updated_at DESC LIMIT 1

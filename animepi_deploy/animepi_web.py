@@ -1801,6 +1801,10 @@ class AnimePiHandler(BaseHTTPRequestHandler):
                 self.mutate_subtitle_adjustment("reset")
             elif path == "/api/subtitle-sync/undo":
                 self.mutate_subtitle_adjustment("undo")
+            elif path == "/api/subtitle-sync/prepare":
+                self.prepare_subtitle_syncs()
+            elif path == "/api/subtitle-sync/accept":
+                self.accept_subtitle_sync()
             elif path == "/api/subtitle-sync/recompute":
                 self.recompute_subtitle_sync()
             elif path == "/api/known-words":
@@ -2300,6 +2304,75 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         else:
             result = syncs.save_adjustment(profile_id, source["id"], track_id, 0, [])
         self.send_json(self.subtitle_mutation_response(source, track_id, result))
+
+    def prepare_subtitle_syncs(self):
+        """Queue syncs for episodes about to be watched.
+
+        Deliberately not a whole-library backfill: a Whisper pass per track on
+        a Pi is expensive, and a 500-episode library would take weeks and cook
+        the box. Preparing the handful of episodes that actually follow the one
+        you just opened gets the same result -- the next episode is already
+        aligned by the time you reach it -- for a fraction of the work.
+        """
+        body = self.read_json_body()
+        videos = body.get("videos")
+        if not isinstance(videos, list) or not videos:
+            raise ValueError("videos must be a non-empty list")
+        languages = body.get("languages") or ["ja"]
+        db, _documents = repositories(self.cfg)
+        media = MediaRepository(db, self.cfg["library_dir"], self.cfg.get("media", {}).get("rendition_cache_dir"))
+        syncs = SubtitleRepository(db)
+        jobs_repo = JobRepository(db)
+        queued, skipped = [], []
+        for video in videos[:6]:
+            video = str(video or "")
+            if not video:
+                continue
+            try:
+                source = media.register_source(video)
+            except (OSError, ValueError, KeyError):
+                skipped.append({"video": video, "reason": "unreadable"})
+                continue
+            audio_fingerprint = hashlib.sha256(
+                f"{source['fingerprint']}\0{source['probe'].get('audio_index')}\0"
+                f"{source['probe'].get('audio_language')}\0{source['timeline_origin_ms']}".encode()
+            ).hexdigest()
+            for track in syncs.episode_status(source["id"])["tracks"]:
+                if track["language"] not in languages:
+                    continue
+                # Already done, already accepted, already running, or already
+                # judged unusable -- all reasons not to spend a Whisper pass.
+                if track.get("sync_status") in (
+                    "ready", "review", "rejected", "queued", "preflight", "vad",
+                    "transcribing_ja", "translating_en", "aligning",
+                ):
+                    skipped.append({"video": video, "track": track["relative_path"],
+                                    "reason": track.get("sync_status")})
+                    continue
+                sync = syncs.enqueue_sync(source["id"], track["id"], audio_fingerprint)
+                if sync["status"] in ("ready", "review"):
+                    skipped.append({"video": video, "track": track["relative_path"],
+                                    "reason": sync["status"]})
+                    continue
+                # Lower priority than an explicit request: a sync you asked for
+                # should never wait behind speculative work.
+                jobs_repo.enqueue("subtitle-sync", {"sync_id": sync["id"]},
+                                  priority=20, dedupe_key=sync["id"])
+                queued.append({"video": video, "track": track["relative_path"]})
+        self.send_json({"ok": True, "queued": queued, "skipped": skipped},
+                       status=202 if queued else 200)
+
+    def accept_subtitle_sync(self):
+        """Use an alignment the engine left in review, or revert to raw timing."""
+        body = self.read_json_body()
+        sync_id = str(body.get("sync_id") or "")
+        if not sync_id:
+            raise ValueError("sync_id is required")
+        accepted = body.get("accepted", True) is not False
+        db, _documents = repositories(self.cfg)
+        syncs = SubtitleRepository(db)
+        sync = syncs.accept(sync_id, accepted)
+        self.send_json({"ok": True, "sync": sync})
 
     def recompute_subtitle_sync(self):
         body = self.read_json_body()
@@ -2996,7 +3069,13 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         syncs = SubtitleRepository(db)
         track = syncs.register_track(source["id"], rel_path, language or "und", target)
         result = syncs.result(source["id"], track["id"])
-        transform = transform_from_record(result["transform"]) if result and result["status"] == "ready" else None
+        # "ready" means the engine auto-applied it; "review" plus an explicit
+        # acceptance means the viewer opted in. Anything else stays raw.
+        usable = bool(result) and (
+            result["status"] == "ready"
+            or (result["status"] == "review" and result.get("accepted_at"))
+        )
+        transform = transform_from_record(result["transform"]) if usable else None
         cue_timings = syncs.cue_timings(result["id"]) if transform else {}
         app_state = load_state(self.cfg)
         profile_id = self.profile_id(app_state)
@@ -3018,6 +3097,9 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         variant = hashlib.sha256(json.dumps({
             "track": track["fingerprint"], "transform": result.get("transform") if result else None,
             "engine_revision": result.get("revision") if result else 0,
+            # Without this, accepting or un-accepting a review-state sync would
+            # keep serving the previously rendered (unshifted) VTT.
+            "accepted": bool(transform),
             "adjustment_revision": adjustment.get("revision", 0), "offset": offset_ms,
         }, sort_keys=True).encode()).hexdigest()[:32]
         cached = cache_root / f"{variant}.vtt"

@@ -1006,6 +1006,8 @@ async function openPlayer(ep) {
     planReady,
   ]);
   state.episodePlan = plan || { primers: [], echoes: [] };
+  // Fire and forget: while this episode plays, align the next ones.
+  prepareUpcomingSyncs(ep);
   if ((state.episodePlan.primers || []).length) showPrimers(ep, state.episodePlan.primers);
   else startPlayer(ep);
 }
@@ -1827,15 +1829,36 @@ function renderSubtitleStatus() {
     const residual = track.median_residual_ms != null ? `median ${Math.round(track.median_residual_ms)} ms · p95 ${Math.round(track.p95_residual_ms || 0)} ms` : '';
     const detail = track.mismatch_reason || track.error || [confidence, residual].filter(Boolean).join(' · ') || `${track.dialogue_count || 0} dialogue cues`;
     const progress = ['ready', 'review', 'rejected', 'failed'].includes(track.sync_status) ? 100 : Math.round(Number(track.progress || 0) * 100);
+    // A "review" result is a computed alignment the engine was not confident
+    // enough to apply by itself. It is usually still much better than raw
+    // timing, so offer it rather than silently discarding the work.
+    const accepted = Boolean(track.accepted_at);
+    const action = track.sync_status === 'review'
+      ? `<button class="text-btn ${accepted ? '' : 'primary'} sync-accept" data-sync="${escapeHtml(track.sync_id)}" data-accepted="${accepted ? '1' : ''}">${accepted ? 'Revert to raw' : 'Use this timing'}</button>`
+      : '';
+    const appliedNote = track.sync_status === 'ready' ? 'applied automatically'
+      : accepted ? 'applied (you accepted it)'
+      : track.sync_status === 'review' ? 'computed, not applied'
+      : '';
     return `<div class="subtitle-track-row ${track.relative_path === state.selectedEpisode?.subs?.[state.primaryKey] ? 'selected' : ''}">
       <div><strong>${escapeHtml((track.language || 'und').toUpperCase())}</strong><span>${escapeHtml(subtitleStageLabel(track))}</span></div>
-      <div class="sync-progress"><span style="width:${progress}%"></span></div><small>${escapeHtml(detail)}</small></div>`;
+      <div class="sync-progress"><span style="width:${progress}%"></span></div>
+      <small>${escapeHtml(detail)}${appliedNote ? ` · ${escapeHtml(appliedNote)}` : ''}</small>${action}</div>`;
   }).join('') || '<div class="empty">Choose Analyze to inspect the selected subtitle tracks.</div>';
+  $('subtitleTrackStatus').querySelectorAll('.sync-accept').forEach(btn => {
+    btn.onclick = () => acceptSubtitleSync(btn.dataset.sync, !btn.dataset.accepted)
+      .catch(error => showToast(error.message));
+  });
   $('selectedTrackTiming').textContent = selected ? `${(selected.language || 'und').toUpperCase()} selected track` : 'Selected track';
   const adjustment = selected?.adjustment || {};
   const correction = `${Number(adjustment.delta_ms || 0) >= 0 ? '+' : ''}${Number(adjustment.delta_ms || 0)} ms · ${(adjustment.anchors || []).length} anchors`;
+  const timingState = !selected ? ''
+    : selected.sync_status === 'ready' ? 'Engine timing active'
+    : selected.accepted_at ? 'Engine timing active (accepted)'
+    : selected.sync_status === 'review' ? 'Engine timing computed but not applied'
+    : 'Raw engine timing';
   $('selectedTrackMetrics').textContent = selected
-    ? `${selected.sync_status === 'ready' ? 'Engine timing active' : 'Raw engine timing'} · ${correction}`
+    ? `${timingState} · ${correction}`
     : 'Manual corrections preview immediately';
   $('recomputeSyncBtn').disabled = !selected?.sync_id;
   $('matchCueBtn').disabled = !selected?.id || state.activeCue < 0;
@@ -4039,4 +4062,30 @@ function endReview() {
   if (dialog.open) dialog.close();
   loadSrs().catch(() => {});
   loadState().then(renderLearning).catch(() => {});
+}
+
+
+async function acceptSubtitleSync(syncId, accepted) {
+  await post('/api/subtitle-sync/accept', { sync_id: syncId, accepted });
+  showToast(accepted ? 'Using the engine alignment.' : 'Reverted to raw timing.');
+  await pollSubtitleSync(true);
+  const ep = state.selectedEpisode;
+  if (ep) await loadPlayerSubs(ep);
+}
+
+// Queue alignment for the episodes after this one, so the next episode is
+// already synced by the time you reach it.
+async function prepareUpcomingSyncs(ep) {
+  if (!ep) return;
+  const series = state.series.find(s => (s.episodes || []).some(item => item.video === ep.video));
+  const episodes = series?.episodes || [];
+  const index = episodes.findIndex(item => item.video === ep.video);
+  if (index < 0) return;
+  const upcoming = episodes.slice(index + 1, index + 3).map(item => item.video).filter(Boolean);
+  if (!upcoming.length) return;
+  try {
+    await post('/api/subtitle-sync/prepare', { videos: upcoming, languages: ['ja'] });
+  } catch {
+    // Speculative work; never surface a failure to the viewer.
+  }
 }

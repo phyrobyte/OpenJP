@@ -37,7 +37,7 @@ from animepi_app import srs
 from animepi_app.storage import repositories
 from animepi_app.subtitles import (
     SubtitleRepository, align_to_reference, parse_subtitle, render_vtt,
-    subtitle_profile, transform_from_record,
+    subtitle_profile, track_role, transform_from_record,
 )
 
 DEFAULT_CONFIG = os.environ.get("ANIMEPI_CONFIG", "/home/pi/animepi/animepi.config.json")
@@ -928,11 +928,21 @@ def enriched_manifest(cfg, copy_result=True):
                     # Trust the file's contents over its name: releases label
                     # Spanish dialogue `und` and signs tracks `en`.
                     detected = known.get("detected_language") or subtitle_content_language(absolute)
-                    # Always sniff the role from the file. The stored column
-                    # defaults to "dialogue" for rows written before tracks
-                    # were classified, so trusting it would quietly mislabel
-                    # every existing signs track as readable subtitles.
-                    role = subtitle_content_role(absolute)
+                    # Prefer the real cue classification when the track has
+                    # been parsed: `dialogue_count` comes from the subtitle
+                    # parser, which understands each format properly, and beats
+                    # guessing from .ass style names (releases name their sign
+                    # styles anything they like). Fall back to sniffing only
+                    # for tracks that have never been parsed.
+                    cue_count = known.get("cue_count")
+                    if cue_count:
+                        role = track_role({
+                            "total": cue_count,
+                            "dialogue": known.get("dialogue_count") or 0,
+                            "kinds": json.loads(known.get("classification") or "{}"),
+                        })
+                    else:
+                        role = subtitle_content_role(absolute)
                     ep["subtitle_tracks"].append({
                         "id": known.get("id"), "key": key, "path": path,
                         "detected_language": detected or "und",

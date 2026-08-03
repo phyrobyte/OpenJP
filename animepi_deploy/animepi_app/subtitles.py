@@ -152,6 +152,68 @@ def subtitle_profile(cues):
     }
 
 
+# Latin-script stopwords that separate the languages an anime release is
+# likely to ship. Frequency-ranked function words are enough here: we only
+# need to tell English from Spanish/Portuguese/French, not identify prose.
+_STOPWORDS = {
+    "en": (" the ", " and ", " you ", " that ", " is ", " it ", " to ", " of ", " what ", " this "),
+    "es": (" que ", " de ", " la ", " el ", " los ", " una ", " por ", " para ", " con ", " esto "),
+    "pt": (" que ", " nao ", " uma ", " para ", " com ", " isso ", " voce ", " mas ", " como "),
+    "fr": (" que ", " les ", " des ", " est ", " une ", " pour ", " pas ", " vous ", " dans "),
+    "de": (" der ", " die ", " und ", " ist ", " nicht ", " das ", " ein ", " zu ", " sie "),
+}
+
+
+def detect_language(cues, declared=""):
+    """Infer a track's language from its text.
+
+    Container metadata lies constantly: releases ship Spanish dialogue tagged
+    `und`, and English signs tracks tagged `en`. Picking a track to read from
+    by its label alone is why a viewer ends up staring at Spanish or at 340
+    sign captions, so trust the content instead.
+    """
+    sample = " ".join(cue.text for cue in cues if cue.alignable)[:12000].lower()
+    if not sample.strip():
+        return declared or "und"
+    japanese = len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff]", sample))
+    latin = len(re.findall(r"[a-z]", sample))
+    if japanese > max(40, latin):
+        return "ja"
+    if latin < 40:
+        return declared or "und"
+    padded = f" {re.sub(r'[^a-z]+', ' ', sample)} "
+    scores = {
+        code: sum(padded.count(word) for word in words)
+        for code, words in _STOPWORDS.items()
+    }
+    best = max(scores, key=scores.get)
+    runner_up = sorted(scores.values())[-2]
+    # Require a clear win; Spanish and Portuguese share many function words.
+    if scores[best] >= 5 and scores[best] >= runner_up * 1.5:
+        return best
+    return declared or "und"
+
+
+# A track this dominated by signs/songs is not something you read dialogue
+# from, whatever its language tag claims.
+SIGNS_DIALOGUE_FLOOR = 20
+SIGNS_DIALOGUE_RATIO = 0.25
+
+
+def track_role(profile):
+    """Classify a track as dialogue, signs, or songs."""
+    total = max(1, profile["total"])
+    dialogue = profile["dialogue"]
+    kinds = profile.get("kinds") or {}
+    if dialogue >= SIGNS_DIALOGUE_FLOOR and dialogue / total >= SIGNS_DIALOGUE_RATIO:
+        return "dialogue"
+    if kinds.get("song", 0) > kinds.get("sign", 0):
+        return "songs"
+    if kinds.get("sign", 0) or kinds.get("song", 0):
+        return "signs"
+    return "dialogue" if dialogue else "signs"
+
+
 def preflight_track(cues, media_duration_ms, language=""):
     profile = subtitle_profile(cues)
     if profile["dialogue"] < 3:
@@ -618,6 +680,8 @@ class SubtitleRepository:
         track_id = hashlib.sha256(f"{source_id}\0{relative_path}\0{fingerprint}".encode()).hexdigest()[:32]
         cues = parse_subtitle(absolute_path)
         profile = subtitle_profile(cues)
+        detected = detect_language(cues, language)
+        role = track_role(profile)
         now = int(time.time())
         with self.database.transaction(immediate=True) as conn:
             existing = conn.execute(
@@ -629,14 +693,16 @@ class SubtitleRepository:
             conn.execute(
                 """INSERT INTO subtitle_tracks(
                        id,source_id,relative_path,language,fingerprint,cue_count,updated_at,
-                       dialogue_count,excluded_count,classification
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET
+                       dialogue_count,excluded_count,classification,detected_language,role
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET
                    language=excluded.language,fingerprint=excluded.fingerprint,
                    cue_count=excluded.cue_count,updated_at=excluded.updated_at,
                    dialogue_count=excluded.dialogue_count,excluded_count=excluded.excluded_count,
-                   classification=excluded.classification""",
+                   classification=excluded.classification,
+                   detected_language=excluded.detected_language,role=excluded.role""",
                 (track_id, source_id, relative_path, language, fingerprint, len(cues), now,
-                 profile["dialogue"], profile["excluded"], json.dumps(profile["kinds"])),
+                 profile["dialogue"], profile["excluded"], json.dumps(profile["kinds"]),
+                 detected, role),
             )
         return self.track(track_id)
 

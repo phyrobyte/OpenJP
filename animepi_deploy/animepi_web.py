@@ -37,7 +37,7 @@ from animepi_app import srs
 from animepi_app.storage import repositories
 from animepi_app.subtitles import (
     SubtitleRepository, align_to_reference, parse_subtitle, render_vtt,
-    transform_from_record,
+    subtitle_profile, transform_from_record,
 )
 
 DEFAULT_CONFIG = os.environ.get("ANIMEPI_CONFIG", "/home/pi/animepi/animepi.config.json")
@@ -52,6 +52,7 @@ MANIFEST_CACHE = {
 }
 MEDIA_PROBE_CACHE = {}
 MEDIA_INDEX_CACHE = {"path": None, "mtime_ns": None, "value": {}}
+SUBTITLE_ROLE_CACHE = {}
 SUBTITLE_LANGUAGE_CACHE = {}
 ON_DEMAND_LOCK = threading.RLock()
 PAIR_FAILURES = {}
@@ -616,11 +617,67 @@ def subtitle_content_language(path):
     if japanese >= 20 and japanese >= latin * 0.5:
         result = "ja"
     elif latin >= 40 and japanese < latin * 0.1:
-        result = "en"
+        # Distinguish the Latin-script languages a release may ship. A track
+        # labelled `und` is very often Spanish or Portuguese, and silently
+        # offering it as "English" is worse than admitting we do not know.
+        result = _latin_language(sample) or "en"
     else:
         result = ""
     SUBTITLE_LANGUAGE_CACHE[identity] = result
     return result
+
+
+_LATIN_STOPWORDS = {
+    "en": (" the ", " and ", " you ", " that ", " is ", " what ", " this ", " with "),
+    "es": (" que ", " de ", " la ", " el ", " los ", " una ", " por ", " con "),
+    "pt": (" que ", " nao ", " uma ", " para ", " com ", " voce ", " mas "),
+    "fr": (" que ", " les ", " des ", " est ", " une ", " pour ", " pas ", " vous "),
+    "de": (" der ", " die ", " und ", " ist ", " nicht ", " das ", " ein "),
+}
+
+
+def _latin_language(sample):
+    padded = f" {re.sub(r'[^a-z]+', ' ', sample.lower())} "
+    scores = {code: sum(padded.count(word) for word in words)
+              for code, words in _LATIN_STOPWORDS.items()}
+    best = max(scores, key=scores.get)
+    runner_up = sorted(scores.values())[-2]
+    # Spanish and Portuguese share function words, so demand a clear margin.
+    return best if scores[best] >= 5 and scores[best] >= runner_up * 1.5 else ""
+
+
+# Style names releases use for non-dialogue cues.
+_SIGN_STYLE = re.compile(r"sign|song|op\b|ed\b|title|caption|karaoke|note", re.I)
+
+
+def subtitle_content_role(path):
+    """Whether a track carries dialogue, or is a signs/songs track.
+
+    Anime releases routinely ship an English "Signs & Songs" track alongside
+    Japanese dialogue. Offering it as the English subtitle is why a viewer
+    sees 340 sign captions and one line of speech, and why synchronisation
+    refuses the track entirely.
+    """
+    try:
+        stat = path.stat()
+        identity = (str(path), stat.st_size, stat.st_mtime_ns)
+        cached = SUBTITLE_ROLE_CACHE.get(identity)
+        if cached is not None:
+            return cached
+        sample = path.read_text(encoding="utf-8", errors="ignore")[:262144]
+    except OSError:
+        return "dialogue"
+    role = "dialogue"
+    if path.suffix.lower() in (".ass", ".ssa"):
+        styles = [line.split(",", 4)[3].strip()
+                  for line in sample.splitlines()
+                  if line.casefold().startswith("dialogue:") and line.count(",") >= 4]
+        if styles:
+            signs = sum(1 for style in styles if _SIGN_STYLE.search(style))
+            if signs >= max(20, len(styles) * 0.75):
+                role = "signs"
+    SUBTITLE_ROLE_CACHE[identity] = role
+    return role
 
 
 def sidecar_subs(lib, video_rel):
@@ -862,9 +919,16 @@ def enriched_manifest(cfg, copy_result=True):
                 ep["subtitle_tracks"] = []
                 for key, path in ep["subs"].items():
                     known = subtitle_state.get(path, {})
+                    absolute = lib / path
+                    # Trust the file's contents over its name: releases label
+                    # Spanish dialogue `und` and signs tracks `en`.
+                    detected = known.get("detected_language") or subtitle_content_language(absolute)
+                    role = known.get("role") or subtitle_content_role(absolute)
                     ep["subtitle_tracks"].append({
                         "id": known.get("id"), "key": key, "path": path,
-                        "language": known.get("language") or ("ja" if key.startswith("ja") else "en" if key.startswith("en") else "und"),
+                        "detected_language": detected or "und",
+                        "role": role,
+                        "language": detected or known.get("language") or ("ja" if key.startswith("ja") else "en" if key.startswith("en") else "und"),
                         "dialogue_count": known.get("dialogue_count"),
                         "excluded_count": known.get("excluded_count"),
                         "classification": json.loads(known.get("classification") or "{}"),
@@ -2348,11 +2412,22 @@ class AnimePiHandler(BaseHTTPRequestHandler):
         if target_file.suffix.lower() not in SUB_EXTS:
             raise ValueError("Unsupported subtitle format")
         target_cues = parse_subtitle(target_file)
+        # Distinguish "these two tracks disagree" from "this track has nothing
+        # to align": a signs-and-songs track has almost no dialogue, so no
+        # amount of correlating will ever match it, and telling the viewer to
+        # nudge the offset sends them down a dead end.
+        target_profile = subtitle_profile(target_cues)
+        if target_profile["dialogue"] < 10:
+            raise ValueError(
+                f"This track only has {target_profile['dialogue']} dialogue "
+                f"line(s) out of {target_profile['total']} cues — it is a "
+                "signs/songs track, not subtitles. Pick a different track."
+            )
         anchors = align_to_reference(target_cues, reference_video_ms)
         if not anchors:
             raise ValueError(
                 "These tracks do not line up closely enough to copy the timing. "
-                "Nudge the offset manually instead."
+                "They may be from different releases. Nudge the offset manually instead."
             )
 
         app_state = load_state(self.cfg)

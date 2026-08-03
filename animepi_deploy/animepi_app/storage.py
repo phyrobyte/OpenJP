@@ -224,6 +224,13 @@ class Database:
                     # forever, with no way to opt into it.
                     "accepted_at": "INTEGER",
                 },
+                "subtitle_tracks": {
+                    # Container metadata is unreliable, so store what the text
+                    # itself says: which language it really is, and whether it
+                    # is dialogue or just signs/songs.
+                    "detected_language": "TEXT",
+                    "role": "TEXT NOT NULL DEFAULT 'dialogue'",
+                },
                 "subtitle_adjustments": {
                     "history": "TEXT NOT NULL DEFAULT '[]'",
                     "revision": "INTEGER NOT NULL DEFAULT 0",

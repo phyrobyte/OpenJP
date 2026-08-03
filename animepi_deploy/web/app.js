@@ -457,28 +457,67 @@ function subKeys(ep) {
   return Object.keys(ep.subs || {}).filter(k => ep.subs[k]);
 }
 
-function subLabel(key) {
-  const n = key.match(/\d+$/)?.[0] || '';
-  if (key === 'ja') return 'JP ruby';
-  if (/^ja\d+$/.test(key)) return n === '2' ? 'JP clean' : `JP alt ${n}`;
-  if (key === 'en') return 'EN';
-  if (/^en\d+$/.test(key)) return `EN alt ${n}`;
-  return key.toUpperCase();
+function trackFor(ep, key) {
+  const path = ep?.subs?.[key];
+  return (ep?.subtitle_tracks || []).find(t => t.key === key || t.path === path) || null;
+}
+
+// What the file actually contains, not what its name claims.
+function trackLanguage(ep, key) {
+  const track = trackFor(ep, key);
+  return track?.detected_language || track?.language
+    || (key.startsWith('ja') ? 'ja' : key.startsWith('en') ? 'en' : 'und');
+}
+
+function trackIsDialogue(ep, key) {
+  return (trackFor(ep, key)?.role || 'dialogue') === 'dialogue';
+}
+
+const LANGUAGE_NAMES = { ja: 'JP', en: 'EN', es: 'ES', pt: 'PT', fr: 'FR', de: 'DE', und: '?' };
+
+function subLabel(key, ep) {
+  if (!ep) {
+    const n = key.match(/\d+$/)?.[0] || '';
+    if (key === 'ja') return 'JP ruby';
+    if (/^ja\d+$/.test(key)) return n === '2' ? 'JP clean' : `JP alt ${n}`;
+    if (key === 'en') return 'EN';
+    if (/^en\d+$/.test(key)) return `EN alt ${n}`;
+    return key.toUpperCase();
+  }
+  // Label by detected language and role so a Spanish or signs-only track is
+  // never presented as if it were readable English dialogue.
+  const language = LANGUAGE_NAMES[trackLanguage(ep, key)] || trackLanguage(ep, key).toUpperCase();
+  const track = trackFor(ep, key);
+  const role = track?.role || 'dialogue';
+  const suffix = role === 'signs' ? ' signs' : role === 'songs' ? ' songs' : '';
+  const alt = key.match(/\d+$/)?.[0];
+  return `${language}${suffix}${alt && !suffix ? ` alt ${alt}` : ''}`;
 }
 
 function bestSubKey(ep) {
-  const keys = subKeys(ep);
   const pref = settings().default_subtitle || 'ja';
-  if (pref !== 'any') {
-    if (pref === 'ja' && keys.includes('ja2')) return 'ja2';
-    if (keys.includes(pref)) return pref;
-    const numbered = keys.find(k => k.startsWith(pref) && /\d+$/.test(k));
-    if (numbered) return numbered;
-  }
-  if (keys.includes('ja2')) return 'ja2';
-  if (keys.includes('ja')) return 'ja';
-  if (keys.includes('en')) return 'en';
-  return keys[0];
+  return pickTrack(ep, pref === 'any' ? 'ja' : pref) || subKeys(ep)[0];
+}
+
+// Rank candidate tracks for a language by what they actually contain.
+// Dialogue always beats a signs/songs track, and a track whose text is in the
+// requested language beats one merely labelled that way.
+function pickTrack(ep, language, exclude = '') {
+  const scored = subKeys(ep)
+    .filter(key => key !== exclude)
+    .map(key => {
+      const detected = trackLanguage(ep, key);
+      const dialogue = trackIsDialogue(ep, key);
+      let score = 0;
+      if (detected === language) score += 100;
+      if (dialogue) score += 50;
+      // Prefer the plain key over numbered alternates, all else equal.
+      if (!/\d+$/.test(key)) score += 5;
+      return { key, score, detected, dialogue };
+    })
+    .filter(item => item.score >= 100 || (language === 'ja' && item.detected === 'ja'))
+    .sort((a, b) => b.score - a.score);
+  return scored.length ? scored[0].key : '';
 }
 
 function posterMarkup(title) {
@@ -1226,9 +1265,9 @@ function startPlayer(ep) {
   // default is JP, offer EN alongside, and vice versa) or "None".
   state.primaryKey = key;
   state.secondaryKey = defaultSecondaryKey(ep, key);
-  $('subSelect').innerHTML = keys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(subLabel(k))}</option>`).join('');
+  $('subSelect').innerHTML = keys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(subLabel(k, ep))}</option>`).join('');
   $('subSelect').value = state.primaryKey;
-  $('subSelect2').innerHTML = `<option value="">None</option>` + keys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(subLabel(k))}</option>`).join('');
+  $('subSelect2').innerHTML = `<option value="">None</option>` + keys.map(k => `<option value="${escapeHtml(k)}">${escapeHtml(subLabel(k, ep))}</option>`).join('');
   $('subSelect2').value = state.secondaryKey;
   state.runtimeOffsetMs = 0;
   state.secondaryOffsetMs = 0;
@@ -1283,11 +1322,12 @@ function applySubtitleScale() {
 // If the primary is a JP track, default the secondary to EN (and vice versa),
 // so "JP over EN" dual subtitles work out of the box. Otherwise no secondary.
 function defaultSecondaryKey(ep, primary) {
-  const keys = subKeys(ep);
   if (!primary) return '';
-  if (primary.startsWith('ja')) return keys.find(k => k.startsWith('en')) || '';
-  if (primary.startsWith('en')) return keys.find(k => k.startsWith('ja')) || '';
-  return '';
+  const primaryLanguage = trackLanguage(ep, primary);
+  const wanted = primaryLanguage === 'ja' ? (settings().secondary_subtitle || 'en') : 'ja';
+  // Only offer a real dialogue track; a signs-only "EN" track as your
+  // second line of subtitles is worse than showing nothing.
+  return pickTrack(ep, wanted, primary) || '';
 }
 
 async function cuesFor(ep, key) {

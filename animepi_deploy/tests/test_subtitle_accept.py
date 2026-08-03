@@ -146,3 +146,63 @@ class AlignToReferenceTests(unittest.TestCase):
         base = [1000 + i * 1000 for i in range(400)]
         anchors = align_to_reference(self._cues(base), [t + 500 for t in base])
         self.assertLessEqual(len(anchors), 30)
+
+
+class TrackRoleClassificationTests(unittest.TestCase):
+    """Telling a Signs & Songs track from real subtitles.
+
+    Releases ship an English signs track next to Japanese dialogue; offering
+    it as "English subtitles" is what made synchronisation look broken.
+    """
+
+    def _ass(self, styles):
+        import tempfile
+        from pathlib import Path
+        body = "\n".join(
+            f"Dialogue: 0,0:00:{i:02d}.00,0:00:{i + 1:02d}.00,{style},,0,0,0,,line"
+            for i, style in enumerate(styles)
+        )
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".ass", delete=False, encoding="utf-8")
+        tmp.write(body)
+        tmp.close()
+        return Path(tmp.name)
+
+    def test_signs_and_songs_track_is_detected(self):
+        import animepi_web
+        path = self._ass(["Sign"] * 40 + ["Song-OP"] * 10 + ["Default"])
+        self.assertEqual(animepi_web.subtitle_content_role(path), "signs")
+
+    def test_real_subtitles_are_dialogue(self):
+        import animepi_web
+        self.assertEqual(animepi_web.subtitle_content_role(self._ass(["Default"] * 60)), "dialogue")
+
+    def test_positional_styles_are_not_mistaken_for_signs(self):
+        """Regression: `op\\b` matched "Top" and `ed\\b` matched "Dubbed",
+        condemning ordinary dialogue tracks as signs."""
+        import animepi_web
+        path = self._ass(["Top", "Dubbed", "Italicized", "Default", "Narration"] * 12)
+        self.assertEqual(animepi_web.subtitle_content_role(path), "dialogue")
+
+    def test_a_few_signs_do_not_condemn_a_dialogue_track(self):
+        import animepi_web
+        path = self._ass(["Default"] * 50 + ["Sign"] * 8)
+        self.assertEqual(animepi_web.subtitle_content_role(path), "dialogue")
+
+
+class LatinLanguageTests(unittest.TestCase):
+    def test_spanish_is_not_reported_as_english(self):
+        """The real case: a track labelled `und` carrying Spanish dialogue."""
+        import animepi_web
+        sample = ("cadenas que inhiben la magia por fin he conseguido sangre real "
+                  "usted es mi secuestrador hay alguien de la que los una con para ")
+        self.assertEqual(animepi_web._latin_language(sample * 3), "es")
+
+    def test_english_is_recognised(self):
+        import animepi_web
+        sample = ("what is that you know the thing and this is what you want to do "
+                  "with the others that is ")
+        self.assertEqual(animepi_web._latin_language(sample * 3), "en")
+
+    def test_ambiguous_text_is_refused(self):
+        import animepi_web
+        self.assertEqual(animepi_web._latin_language("aaa bbb ccc"), "")

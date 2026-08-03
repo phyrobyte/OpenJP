@@ -646,8 +646,13 @@ def _latin_language(sample):
     return best if scores[best] >= 5 and scores[best] >= runner_up * 1.5 else ""
 
 
-# Style names releases use for non-dialogue cues.
-_SIGN_STYLE = re.compile(r"sign|song|op\b|ed\b|title|caption|karaoke|note", re.I)
+# Style names releases use for non-dialogue cues. Anchored alternatives for
+# the short ones: a bare `op\b` matches "Top" and `ed\b` matches "Dubbed",
+# both ordinary dialogue styles, which would condemn a real subtitle track.
+_SIGN_STYLE = re.compile(
+    r"sign|song|karaoke|caption|credit|typeset|^(op|ed|title|logo|note)[\s_-]*\d*$",
+    re.I,
+)
 
 
 def subtitle_content_role(path):

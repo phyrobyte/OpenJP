@@ -923,7 +923,11 @@ def enriched_manifest(cfg, copy_result=True):
                     # Trust the file's contents over its name: releases label
                     # Spanish dialogue `und` and signs tracks `en`.
                     detected = known.get("detected_language") or subtitle_content_language(absolute)
-                    role = known.get("role") or subtitle_content_role(absolute)
+                    # Always sniff the role from the file. The stored column
+                    # defaults to "dialogue" for rows written before tracks
+                    # were classified, so trusting it would quietly mislabel
+                    # every existing signs track as readable subtitles.
+                    role = subtitle_content_role(absolute)
                     ep["subtitle_tracks"].append({
                         "id": known.get("id"), "key": key, "path": path,
                         "detected_language": detected or "und",

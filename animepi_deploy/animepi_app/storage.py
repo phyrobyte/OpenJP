@@ -229,7 +229,10 @@ class Database:
                     # itself says: which language it really is, and whether it
                     # is dialogue or just signs/songs.
                     "detected_language": "TEXT",
-                    "role": "TEXT NOT NULL DEFAULT 'dialogue'",
+                    # Nullable on purpose: a row with no value means "not yet
+                    # classified", which must fall through to content
+                    # sniffing rather than silently claiming dialogue.
+                    "role": "TEXT",
                 },
                 "subtitle_adjustments": {
                     "history": "TEXT NOT NULL DEFAULT '[]'",

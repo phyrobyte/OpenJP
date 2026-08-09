@@ -27,6 +27,17 @@ MAX_EPISODE_ITEMS = 3
 MAX_REVIEW_BATCH = 2000
 
 
+def _resolve_now(now):
+    """Resolve a timestamp argument.
+
+    Checks for None rather than using `now or time.time()`: epoch 0 is falsy
+    but is a valid instant, and the `or` form silently substitutes the wall
+    clock for it, which makes every elapsed-time calculation wrong in exactly
+    the cases tests use. Same reasoning as `srs._now`.
+    """
+    return int(time.time()) if now is None else int(now)
+
+
 def word_key(lemma, reading="", pos=""):
     return "\u241f".join((str(lemma).strip(), str(reading).strip(), str(pos).strip()))
 
@@ -557,6 +568,44 @@ def submit_review(profile, key, rating, now=None, duration_ms=None):
             "created": now,
         }], now=now)
     return {"card": updated, "log": log}
+
+
+# How an end-of-episode recall answer maps onto a scheduler rating. "almost"
+# is Hard rather than Again: partial recall still strengthens the trace, and
+# treating it as a failure would collapse intervals for words the viewer very
+# nearly has.
+ECHO_RATINGS = {
+    "knew": srs.EASY,
+    "knew_it": srs.EASY,
+    "almost": srs.HARD,
+    "missed": srs.AGAIN,
+}
+
+
+def grade_echo(profile, lemma, reading="", pos="", answer="missed", now=None):
+    """Record an end-of-episode recall answer as a real review.
+
+    This is the link between watching and scheduling: the words an episode
+    just taught are recalled while their context is still available, and the
+    scheduler learns from the outcome instead of only from a separate desk
+    session. Words that have not earned a card yet advance the acquisition
+    ladder only -- testing them properly comes later.
+
+    Returns the updated card, or None when the word has no card.
+    """
+    ensure_profile(profile)
+    now = _resolve_now(now)
+    key = word_key(lemma, reading, pos)
+    card = profile.get("srs_cards", {}).get(key)
+    if card is None:
+        return None
+    # Do not re-test something reviewed minutes ago. Watching two episodes back
+    # to back should not grade the same word twice; that is massed practice,
+    # which the scheduler avoids everywhere else.
+    if srs.suppressed_as_massed(card, now):
+        return None
+    rating = ECHO_RATINGS.get(str(answer or "missed"), srs.AGAIN)
+    return submit_review(profile, key, rating, now=now)["card"]
 
 
 def acquisition_funnel(profile):

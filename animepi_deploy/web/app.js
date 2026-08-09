@@ -2666,7 +2666,13 @@ function continueAfterEpisode() {
 }
 
 function handleEpisodeEnded() {
-  finishEpisodeLearning(0);
+  // Recall the words this episode just taught, while its context is still
+  // available. Nothing used to start this loop, so the prompt was unreachable
+  // and words could not advance without being mined by hand.
+  const echoes = state.episodePlan?.echoes || [];
+  if (!echoes.length) return finishEpisodeLearning(0);
+  state.echoIndex = 0;
+  showNextEcho();
 }
 
 function statusChip(s) {

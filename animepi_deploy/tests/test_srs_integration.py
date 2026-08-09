@@ -327,3 +327,64 @@ class ModalityWiringTests(unittest.TestCase):
 
         self.assertGreater(stability("audio_text"), stability("text_only"))
         self.assertGreater(stability("text_only"), stability("audio_only"))
+
+
+class EchoGradingTests(unittest.TestCase):
+    """End-of-episode recall must feed the scheduler, not just the ladder.
+
+    This is the immersion-to-FSRS link: an episode teaches words, the viewer
+    is asked about them while the context is fresh, and the schedule moves.
+    """
+
+    def _carded(self):
+        profile = {}
+        learning.mine_word(profile, word(), now=NOW)
+        learning.submit_review(profile, KEY, srs.GOOD, now=NOW)
+        return profile
+
+    def test_knowing_a_word_extends_its_interval(self):
+        profile = self._carded()
+        before = profile["srs_cards"][KEY]["due"]
+        card = learning.grade_echo(profile, "食べる", "たべる", "動詞", "knew", now=NOW + 30 * DAY)
+        self.assertIsNotNone(card)
+        self.assertGreater(card["due"], before)
+        self.assertEqual(card["reps"], 2)
+
+    def test_missing_a_word_counts_as_a_lapse(self):
+        profile = self._carded()
+        card = learning.grade_echo(profile, "食べる", "たべる", "動詞", "missed", now=NOW + 30 * DAY)
+        self.assertEqual(card["lapses"], 1)
+        self.assertEqual(card["state"], srs.RELEARNING)
+
+    def test_almost_is_hard_not_a_failure(self):
+        """Partial recall still strengthens the trace; treating it as a lapse
+        would collapse intervals for words the viewer nearly has."""
+        profile = self._carded()
+        card = learning.grade_echo(profile, "食べる", "たべる", "動詞", "almost", now=NOW + 30 * DAY)
+        self.assertEqual(card["lapses"], 0)
+        self.assertEqual(card["state"], srs.REVIEW)
+
+    def test_answers_are_written_to_the_review_log(self):
+        profile = self._carded()
+        learning.grade_echo(profile, "食べる", "たべる", "動詞", "knew", now=NOW + 30 * DAY)
+        self.assertEqual(len(profile["review_log"]), 2)
+        self.assertEqual(profile["review_log"][-1]["rating"], srs.EASY)
+
+    def test_a_word_with_no_card_is_left_alone(self):
+        profile = {}
+        learning.merge_word_events(profile, [{**word(), "kind": "exposure"}], now=NOW)
+        self.assertIsNone(learning.grade_echo(profile, "食べる", "たべる", "動詞", "knew", now=NOW))
+
+    def test_a_word_just_reviewed_is_not_graded_again(self):
+        """Back-to-back episodes must not test the same word twice in an
+        evening -- that is the massed practice avoided everywhere else."""
+        profile = self._carded()
+        profile["srs_cards"][KEY] = srs.passive_exposure(
+            profile["srs_cards"][KEY], now=NOW + 30 * DAY)
+        self.assertIsNone(
+            learning.grade_echo(profile, "食べる", "たべる", "動詞", "knew", now=NOW + 30 * DAY))
+
+    def test_unknown_answers_are_treated_as_missed(self):
+        profile = self._carded()
+        card = learning.grade_echo(profile, "食べる", "たべる", "動詞", "garbage", now=NOW + 30 * DAY)
+        self.assertEqual(card["lapses"], 1)

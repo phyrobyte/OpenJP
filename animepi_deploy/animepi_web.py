@@ -2788,10 +2788,24 @@ class AnimePiHandler(BaseHTTPRequestHandler):
             pid = self.profile_id(app_state)
             prof = profile_for(app_state, pid)
             merge_word_events(prof, events)
+            # An end-of-episode recall answer is a real review, not just a
+            # nudge up the acquisition ladder: the viewer was tested and
+            # answered, so the scheduler should learn from it. This is what
+            # makes watching an episode feed the schedule.
+            graded = 0
+            for item in events:
+                if item.get("kind") != "echo":
+                    continue
+                card = learning.grade_echo(
+                    prof, str(item.get("lemma") or ""), str(item.get("reading") or ""),
+                    str(item.get("pos") or ""), item.get("answer"),
+                )
+                if card is not None:
+                    graded += 1
             learning.append_events(cfg, pid, events)
             prof["learning_events"] = int(prof.get("learning_events", 0)) + len(events)
             save_state(cfg, app_state)
-        self.send_json({"ok": True, "accepted": len(events)})
+        self.send_json({"ok": True, "accepted": len(events), "graded": graded})
 
     def save_episode_summary(self):
         body = self.read_json_body()

@@ -126,6 +126,11 @@ class Database:
                     fingerprint TEXT NOT NULL,
                     cue_count INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    dialogue_count INTEGER NOT NULL DEFAULT 0,
+                    excluded_count INTEGER NOT NULL DEFAULT 0,
+                    classification TEXT NOT NULL DEFAULT '{}',
+                    detected_language TEXT,
+                    role TEXT,
                     UNIQUE(source_id, relative_path)
                 );
                 CREATE TABLE IF NOT EXISTS subtitle_sync (
@@ -204,11 +209,22 @@ class Database:
                 );
                 """
             )
+            # NOTE: one entry per table. A duplicate key here is silently
+            # discarded by Python (last wins), which previously dropped three
+            # subtitle_tracks columns from every fresh install.
             additions = {
                 "subtitle_tracks": {
                     "dialogue_count": "INTEGER NOT NULL DEFAULT 0",
                     "excluded_count": "INTEGER NOT NULL DEFAULT 0",
                     "classification": "TEXT NOT NULL DEFAULT '{}'",
+                    # Container metadata is unreliable, so store what the text
+                    # itself says: which language it really is, and whether it
+                    # is dialogue or just signs/songs. `role` is nullable on
+                    # purpose -- no value means "not yet classified", which
+                    # must fall through to content sniffing rather than
+                    # silently claiming dialogue.
+                    "detected_language": "TEXT",
+                    "role": "TEXT",
                 },
                 "subtitle_sync": {
                     "stage": "TEXT NOT NULL DEFAULT 'queued'",
@@ -223,16 +239,6 @@ class Database:
                     # usable-but-imperfect sync is computed and then ignored
                     # forever, with no way to opt into it.
                     "accepted_at": "INTEGER",
-                },
-                "subtitle_tracks": {
-                    # Container metadata is unreliable, so store what the text
-                    # itself says: which language it really is, and whether it
-                    # is dialogue or just signs/songs.
-                    "detected_language": "TEXT",
-                    # Nullable on purpose: a row with no value means "not yet
-                    # classified", which must fall through to content
-                    # sniffing rather than silently claiming dialogue.
-                    "role": "TEXT",
                 },
                 "subtitle_adjustments": {
                     "history": "TEXT NOT NULL DEFAULT '[]'",

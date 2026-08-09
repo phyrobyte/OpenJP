@@ -1570,6 +1570,19 @@ function currentLearningMode() {
   return `${experience}_${primary}_primary_${secondary}_secondary`;
 }
 
+// Which sensory channels actually carried the word. The scheduler weights
+// these differently -- hearing a word while reading it encodes better than
+// either alone -- so this has to describe the channels, not the UI mode.
+// `currentLearningMode()` above is a descriptive analytics label and is
+// deliberately not reused here: it encodes which subtitle tracks were on,
+// which is a different question.
+function currentModality() {
+  const player = $('player');
+  const audible = Boolean(player) && !player.paused && !player.muted && player.volume > 0;
+  if (!state.captionsOn) return audible ? 'audio_only' : 'text_only';
+  return audible ? 'audio_text' : 'text_only';
+}
+
 function queueWordEvent(kind, token, count = 1) {
   if (!token?.lemma) return;
   state.wordEventBuffer.push({
@@ -1579,6 +1592,7 @@ function queueWordEvent(kind, token, count = 1) {
     pos: token.pos || '',
     count,
     mode: currentLearningMode(),
+    modality: currentModality(),
     video: state.selectedEpisode?.video || '',
     title: state.selectedEpisode?.title || '',
     created: Math.floor(Date.now() / 1000),

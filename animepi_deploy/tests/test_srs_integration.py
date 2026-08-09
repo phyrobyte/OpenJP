@@ -263,3 +263,67 @@ class NewCardIntroductionTests(unittest.TestCase):
         profile = self._mined(3)
         queue = learning.due_queue(profile, now=NOW, upcoming_words={learning.word_key("語0")})
         self.assertNotIn("語0", [row["lemma"] for row in queue["due"]])
+
+
+class ModalityWiringTests(unittest.TestCase):
+    """The client must be able to tell the scheduler which channels were used.
+
+    Regression: the client sent a compound analytics label
+    ("watch_jp_primary_en_secondary") while the server compared it against a
+    bare "watch". It never matched, so every word met while watching was
+    scored text_only and the bimodal weighting -- the extension that makes
+    watching worth more than reading -- never ran at all.
+    """
+
+    def _exposure(self, **over):
+        event = {**word(), "kind": "exposure", "created": NOW + 5 * DAY}
+        event.update(over)
+        return event
+
+    def test_explicit_modality_is_honoured(self):
+        for modality in learning.MODALITIES:
+            profile = {}
+            learning.mine_word(profile, word(), now=NOW)
+            profile["srs_cards"][KEY], _ = srs.review(
+                profile["srs_cards"][KEY], srs.GOOD, now=NOW)
+            learning.merge_word_events(
+                profile, [self._exposure(modality=modality)], now=NOW + 5 * DAY)
+            self.assertEqual(
+                list(profile["srs_cards"][KEY]["modalities"]), [modality],
+                f"explicit modality {modality} was not recorded",
+            )
+
+    def test_compound_playback_label_still_means_bimodal(self):
+        """The exact string the player produces must not be read as text-only."""
+        profile = {}
+        learning.mine_word(profile, word(), now=NOW)
+        profile["srs_cards"][KEY], _ = srs.review(profile["srs_cards"][KEY], srs.GOOD, now=NOW)
+        learning.merge_word_events(
+            profile,
+            [self._exposure(mode="watch_jp_primary_en_secondary")],
+            now=NOW + 5 * DAY,
+        )
+        self.assertEqual(list(profile["srs_cards"][KEY]["modalities"]), ["audio_text"])
+
+    def test_dictionary_browsing_stays_text_only(self):
+        profile = {}
+        learning.mine_word(profile, word(), now=NOW)
+        profile["srs_cards"][KEY], _ = srs.review(profile["srs_cards"][KEY], srs.GOOD, now=NOW)
+        learning.merge_word_events(
+            profile, [self._exposure(mode="unknown")], now=NOW + 5 * DAY)
+        self.assertEqual(list(profile["srs_cards"][KEY]["modalities"]), ["text_only"])
+
+    def test_watching_beats_reading_end_to_end(self):
+        """The whole point of the signal: the same word met while watching
+        must gain more stability than met while reading."""
+        def stability(modality):
+            profile = {}
+            learning.mine_word(profile, word(), now=NOW)
+            profile["srs_cards"][KEY], _ = srs.review(
+                profile["srs_cards"][KEY], srs.GOOD, now=NOW)
+            learning.merge_word_events(
+                profile, [self._exposure(modality=modality)], now=NOW + 5 * DAY)
+            return profile["srs_cards"][KEY]["stability"]
+
+        self.assertGreater(stability("audio_text"), stability("text_only"))
+        self.assertGreater(stability("text_only"), stability("audio_only"))

@@ -265,18 +265,32 @@ def merge_word_events(profile, events, now=None):
     return profile["word_stats"]
 
 
+MODALITIES = ("audio_text", "text_only", "audio_only")
+
+# `mode` is a descriptive analytics label the client builds from the active
+# subtitle tracks, e.g. "watch_jp_primary_en_secondary". Matching it exactly
+# against a bare experience name silently classified every word met while
+# watching as text-only, which disabled the bimodal weighting entirely -- so
+# fall back on the leading experience token, not the whole string.
+_PLAYBACK_EXPERIENCES = ("watch", "study", "focus")
+
+
 def _modality_for(event, mode):
     """Which channels carried the word during this encounter.
 
     Bimodal input (hearing it while reading the subtitle) encodes better than
-    either channel alone, so the scheduler weights them differently.
+    either channel alone, so the scheduler weights them differently. Clients
+    send this explicitly; the `mode` fallback exists only for older payloads.
     """
     explicit = str(event.get("modality") or "").strip()
-    if explicit in ("audio_text", "text_only", "audio_only"):
+    if explicit in MODALITIES:
         return explicit
-    # Encounters logged during playback carry the audio track by definition;
-    # anything else (dictionary browsing, manual entry) is text only.
-    return "audio_text" if mode in ("watch", "study", "focus") else "text_only"
+    if str(mode or "").split("_", 1)[0] in _PLAYBACK_EXPERIENCES:
+        return "audio_text"
+    if str(mode or "") == "audio_only":
+        return "audio_only"
+    # Dictionary browsing, manual entry, anything not tied to playback.
+    return "text_only"
 
 
 def _ensure_card(profile, key, now):
